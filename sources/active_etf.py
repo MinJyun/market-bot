@@ -177,6 +177,15 @@ def _fetch_fuhhwa(etf, target=None):
             break
     if content is None:
         raise LookupError(f"fhtrust {etf} 找不到可用的持股 Excel")
+    return parse_fuhhwa(etf, content)
+
+
+def parse_fuhhwa(etf, content):
+    """解析復華持股 Excel。獨立成函式讓 raw 檔可重放、可測。
+
+    股票表頭「證券代號」後接股票列;2026-11-25 起有期貨部位時,股票表後另有
+    「期貨代號/期貨名稱/口數」表頭與期貨列,與統一 GD 同口徑入庫(股數欄存口數)。
+    """
     rows = list(_xlsx_rows(content))
     data_date = nav = units = total_assets = None
     holdings = []
@@ -192,7 +201,7 @@ def _fetch_fuhhwa(etf, target=None):
             units = _num(rows[i + 1][0])
         elif cell0 == "基金每單位淨值":
             nav = _num(rows[i + 1][0])
-        elif cell0 == "證券代號":
+        elif cell0 in ("證券代號", "期貨代號"):
             in_table = True
         elif in_table and len(row) >= 5 and row[0]:
             holdings.append({
