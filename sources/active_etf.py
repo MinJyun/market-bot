@@ -34,9 +34,14 @@ FUNDS = {
     "00403A": {"issuer": "uni", "uni_code": "63YTW", "name": "主動統一升級50"},
     "00988A": {"issuer": "uni", "uni_code": "61YTW", "name": "主動統一全球創新"},
     "00991A": {"issuer": "fuhhwa", "page_id": "ETF23", "name": "主動復華未來50"},
+    "00418A": {"issuer": "fuhhwa", "page_id": "ETF27", "name": "主動復華台灣新星"},
     "00990A": {"issuer": "yuanta", "name": "主動元大AI新經濟"},
     "00992A": {"issuer": "capital", "cap_id": 500, "name": "主動群益科技創新"},
     "00982A": {"issuer": "capital", "cap_id": 399, "name": "主動群益台灣強棒"},
+    "00415A": {"issuer": "capital", "cap_id": 504, "name": "主動群益核心50"},
+    "00400A": {"issuer": "cathay", "cathay_code": "EA", "name": "主動國泰動能高息"},
+    "00407A": {"issuer": "kgi", "kgi_id": "J024", "name": "主動凱基台灣"},
+    "00406A": {"issuer": "ctbc", "ctbc_fid": "E0038", "name": "主動中信台灣收益"},
 }
 
 SCHEMA = """
@@ -310,8 +315,181 @@ def _fetch_capital(etf, target=None):
     return parse_capital(etf, r.content, date_str)
 
 
+# ---------------------------------------------------------------- 國泰投信
+# cwapi.cathaysite.com.tw 公開 GET API;searchDate 是資料日(不給則回最新)。
+# 不給個股市值,金額用 淨資產×權重 估算(同群益)。
+_CATHAY = "https://cwapi.cathaysite.com.tw/api/ETF/"
+
+
+def parse_cathay(etf, assets, stocks, futures):
+    """解析國泰 GetETFAssets / GetETFDetailStockList / GetETFDetailFutureList
+    三個回應(已 json.loads 的 dict)。期貨的 ntMkval 是佔淨值 %。"""
+    a = assets.get("result") or {}
+    if not a.get("preDate"):
+        raise LookupError(f"cathay {etf} 無資產資料")
+    total_assets = _num(a["fundNav"])
+    holdings = [{
+        "code": s["stockCode"].strip(), "name": s["stockName"].strip(),
+        "shares": _num(s["volumn"]),
+        "amount": round(total_assets * _num(s["weights"]) / 100),
+        "weight": _num(s["weights"]),
+    } for s in (stocks.get("result") or [])]
+    if not holdings:
+        raise LookupError(f"cathay {etf} {a['preDate']} 無持股明細")
+    for f in futures.get("result") or []:
+        w = _num(f["ntMkval"])
+        holdings.append({
+            "code": f"{f['ftNo']}{f['ftDate'].replace('/', '')}",
+            "name": f"{f['ftDate']}{f['ftName']}",   # 名稱含「期貨」→ 單位顯示口
+            "shares": _num(f["volumn"]),
+            "amount": round(total_assets * w / 100), "weight": w,
+        })
+    return {
+        "etf": etf, "data_date": a["preDate"].replace("/", "-"),
+        "nav": _num(a["fundPerNav"]), "units": _num(a["fundOutstandingShares"]),
+        "total_assets": total_assets, "holdings": holdings,
+    }
+
+
+def _fetch_cathay(etf, target=None):
+    from curl_cffi import requests as cr
+
+    def get(ep, **p):
+        r = cr.get(_CATHAY + ep, params={"fundCode": FUNDS[etf]["cathay_code"], **p},
+                   impersonate="chrome", timeout=30)
+        r.raise_for_status()
+        return r.json()
+
+    assets = get("GetETFAssets", **({"searchDate": f"{target:%Y/%m/%d}"} if target else {}))
+    day = (assets.get("result") or {}).get("preDate")
+    if not day:
+        raise LookupError(f"cathay {etf} 無資產資料")
+    stocks = get("GetETFDetailStockList", searchDate=day)
+    futures = get("GetETFDetailFutureList", searchDate=day)
+    snap = parse_cathay(etf, assets, stocks, futures)
+    snap["raw"] = json.dumps({"assets": assets, "stocks": stocks, "futures": futures},
+                             ensure_ascii=False).encode()
+    snap["raw_ext"] = "json"
+    return snap
+
+
+# ---------------------------------------------------------------- 凱基投信
+# 申購買回清單頁的 HTML 元件(POST /Fund/RedemptionVC)。queryDate 是公告日,
+# 持股/淨值屬於括號內的前一交易日,入庫用後者。不給個股市值,金額用估算。
+def parse_kgi(etf, text):
+    import html as h
+    t = re.sub(r"\s+", " ", h.unescape(re.sub(r"<[^>]+>", " ", text)))
+
+    def money(label):
+        m = re.search(re.escape(label) + r"\s*TWD\$\s*([\d,.]+)", t)
+        return _num(m.group(1)) if m else None
+
+    m = re.search(r"\((\d{4})/(\d{2})/(\d{2})\)\s*每受益權單位淨資產價值", t)
+    if not m:
+        raise LookupError(f"kgi {etf} 找不到資料日(可能非交易日或改版)")
+    data_date = f"{m.group(1)}-{m.group(2)}-{m.group(3)}"
+    um = re.search(r"已發行受益權單位總數\s*([\d,]+)", t)
+    total_assets = money("基金淨資產價值(元)")
+    holdings = []
+    # 每個區塊一個 <h4 sub-title> + 一張表;只收股票與期貨(欄位:代號/名稱/股數或口數/權重)
+    for title, tb in re.findall(
+            r'redemption-rest__sub-title">([^<]*)</h4>.*?(<table.*?</table>)', text, re.S):
+        title = h.unescape(title).strip()
+        if title not in ("股票", "期貨"):
+            continue
+        for row in re.findall(r"<tr.*?</tr>", tb, re.S):
+            c = [h.unescape(re.sub(r"<[^>]+>", "", x)).strip()
+                 for x in re.findall(r"<td[^>]*>(.*?)</td>", row, re.S)]
+            if len(c) < 4 or not c[0]:   # 表頭列是 <th>,這裡自然略過
+                continue
+            name = c[1] if title == "股票" or "期貨" in c[1] else c[1] + "期貨"
+            w = _num(c[3])
+            holdings.append({
+                "code": c[0], "name": name, "shares": _num(c[2]),
+                "amount": round(total_assets * w / 100) if total_assets else None,
+                "weight": w,
+            })
+    if not holdings:
+        raise LookupError(f"kgi {etf} {data_date} 無持股明細")
+    return {
+        "etf": etf, "data_date": data_date,
+        "nav": money("每受益權單位淨資產價值(元)"),
+        "units": _num(um.group(1)) if um else None,
+        "total_assets": total_assets, "holdings": holdings,
+    }
+
+
+def _fetch_kgi(etf, target=None):
+    from curl_cffi import requests as cr
+    data = {"fundID": FUNDS[etf]["kgi_id"]}
+    if target:
+        data["queryDate"] = f"{target:%Y/%m/%d}"
+    r = cr.post("https://www.kgifund.com.tw/Fund/RedemptionVC", data=data,
+                impersonate="chrome", timeout=30)
+    r.raise_for_status()
+    snap = parse_kgi(etf, r.text)
+    snap["raw"], snap["raw_ext"] = r.content, "html"
+    return snap
+
+
+# ---------------------------------------------------------------- 中信投信
+# 官網 API 需先 home/AuthToken 拿匿名 token(網站給每個訪客的,免登入)。
+# etf/ETFHoldingWeight 的 StartDate 給任一日,回該日(含)以前最近的資料日。
+# 只收股票與期貨;選擇權(賣 call)、保證金、現金不入庫。
+_CTBC = "https://www.ctbcinvestments.com.tw/API/"
+
+
+def parse_ctbc(etf, data):
+    """解析 etf/ETFHoldingWeight 回應的 Data(dict)。"""
+    fa = (data.get("FundAssets") or [{}])[0]
+    if not fa.get("資料日期"):
+        raise LookupError(f"ctbc {etf} 無資產資料")
+    holdings = []
+    for g in data.get("FundAssetsDetail") or []:
+        if g["Code"] not in ("STOCK", "FUTURE"):
+            continue
+        for x in g["Data"]:
+            fut = g["Code"] == "FUTURE"
+            name = x["name_"].strip()
+            holdings.append({
+                "code": x["code_"].strip() + (x["ym_"] if fut else ""),
+                "name": f"{x['ym_']}{name}" if fut else name,   # 名稱含「期貨」→ 口
+                "shares": _num(x["qty_"]), "amount": _num(x["amount_"]),
+                "weight": _num(x["weights_"]),
+            })
+    if not holdings:
+        raise LookupError(f"ctbc {etf} {fa['資料日期']} 無持股明細")
+    return {
+        "etf": etf, "data_date": fa["資料日期"].replace("/", "-"),
+        "nav": _num(fa["基金每單位淨值"]), "units": _num(fa["基金在外流通單位數"]),
+        "total_assets": _num(fa["基金淨資產"]), "holdings": holdings,
+    }
+
+
+def _fetch_ctbc(etf, target=None):
+    from curl_cffi import requests as cr
+
+    def post(ep, tok, **data):
+        r = cr.post(_CTBC + ep, params={"token": tok}, json={"token": tok, **data},
+                    impersonate="chrome", timeout=30)
+        r.raise_for_status()
+        d = r.json()
+        if d.get("ResultCode") != 0:
+            raise RuntimeError(f"ctbc {ep} 失敗:{d.get('ResultMsg')}")
+        return d["Data"]
+
+    tok = post("home/AuthToken", "www.ctbcinvestments.com")["token"]
+    data = post("etf/ETFHoldingWeight", tok, FID=FUNDS[etf]["ctbc_fid"],
+                StartDate=f"{target or date.today():%Y/%m/%d}")
+    snap = parse_ctbc(etf, data)
+    snap["raw"] = json.dumps(data, ensure_ascii=False).encode()
+    snap["raw_ext"] = "json"
+    return snap
+
+
 _FETCHERS = {"uni": _fetch_uni, "fuhhwa": _fetch_fuhhwa,
-             "yuanta": _fetch_yuanta, "capital": _fetch_capital}
+             "yuanta": _fetch_yuanta, "capital": _fetch_capital,
+             "cathay": _fetch_cathay, "kgi": _fetch_kgi, "ctbc": _fetch_ctbc}
 
 
 def _fetch_one(etf, target=None):
@@ -393,6 +571,17 @@ def _recent_dates(conn, etf, n):
     return [r[0] for r in conn.execute(
         "SELECT data_date FROM fund_day WHERE etf=? "
         "ORDER BY data_date DESC LIMIT ?", (etf, n))]
+
+
+def etfs_by_size(conn):
+    """FUNDS 依最新資料日的基金淨資產(規模)由大到小;無資料者排最後。"""
+    size = {}
+    for etf in FUNDS:
+        row = conn.execute(
+            "SELECT total_assets FROM fund_day WHERE etf=? "
+            "ORDER BY data_date DESC LIMIT 1", (etf,)).fetchone()
+        size[etf] = (row[0] if row else None) or 0
+    return sorted(FUNDS, key=lambda e: (-size[e], e))
 
 
 def latest_holding_codes(conn):
@@ -532,7 +721,8 @@ def _fund_summary(conn, etf):
 
     du = ((fc["units"] - fp["units"]) / fp["units"] * 100
           if fc["units"] and fp["units"] else 0)
-    head = (f"▍{etf} {FUNDS[etf]['name']}（{prev_d[5:]}→{curr_d[5:]}，"
+    size = f"規模{_money(fc['total_assets'])}，" if fc["total_assets"] else ""
+    head = (f"▍{etf} {FUNDS[etf]['name']}（{size}{prev_d[5:]}→{curr_d[5:]}，"
             f"申贖{du:+.1f}%）")
     # 期貨曝險常駐顯示(名目本金佔淨值),不只在增減倉時出現
     fut = [f"⚡ {h['name']} {h['shares']:,.0f}口(佔淨值{h['weight']:.1f}%)"
@@ -556,7 +746,7 @@ def _fund_summary(conn, etf):
 def build_message(conn):
     """回傳 (LINE 訊息文字, 簽章 dict)。簽章為各檔最新資料日,供去重。"""
     blocks, sig = [], {}
-    for etf in sorted(FUNDS):
+    for etf in etfs_by_size(conn):
         lines, curr_d = _fund_summary(conn, etf)
         if curr_d:
             sig[etf] = curr_d

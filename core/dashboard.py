@@ -217,9 +217,9 @@ def _sec_margin(conn):
     </div>"""
 
 
-def _trow(label, val, chg):
-    """機構籌碼表列:身份 | 淨部位(有號、紅多綠空) | 前日Δ。"""
-    c = _sgn(chg) if chg is not None else '<span class="flat">—</span>'
+def _trow(label, val, chg, mark=""):
+    """機構籌碼表列:身份 | 淨部位(有號、紅多綠空) | 前日Δ。mark 附在 Δ 後。"""
+    c = _sgn(chg) + mark if chg is not None else '<span class="flat">—</span>'
     return (f'<tr><td>{label}</td><td class="num">{_sgn(val)}</td>'
             f'<td class="num">{c}</td></tr>')
 
@@ -245,6 +245,50 @@ def _trade_table(full, night, title="今日交易(口)"):
             + "".join(rows) + '</table>')
 
 
+def _roll_html(conn, dd):
+    """結算週(近月到期前 7 天內)顯示台指期全市場近月/次月未平倉與次月佔比;
+    結算日再加「外資留倉到結算」= 全日交易淨 − 淨OI Δ(到期部位直接消失、
+    不算成交,差額即外資帶進結算的近月淨部位)。到期日 = 該月第三個週三
+    (2026-06~11 逐月對過實際最後交易日;遇假日順延的月份會不準)。"""
+    import calendar
+    from datetime import date
+    oi = dict(conn.execute("SELECT month, oi FROM fut_month_oi WHERE data_date=? "
+                           "ORDER BY month", (dd,)).fetchall())
+    if len(oi) < 2:
+        return ""
+    near, nxt = sorted(oi)[:2]
+    y, m = int(near[:4]), int(near[4:])
+    weds = [d for d in range(1, calendar.monthrange(y, m)[1] + 1)
+            if date(y, m, d).weekday() == 2]
+    expiry = date(y, m, weds[2])
+    left = (expiry - date.fromisoformat(dd)).days
+    if not 0 <= left <= 7:
+        return ""
+    pdd = conn.execute("SELECT MAX(data_date) FROM fut_month_oi WHERE data_date<?",
+                       (dd,)).fetchone()[0]
+    prev = dict(conn.execute("SELECT month, oi FROM fut_month_oi WHERE data_date=?",
+                             (pdd,)).fetchall()) if pdd else {}
+
+    def cell(mon):
+        d = f'({_sgn(oi[mon] - prev[mon])})' if mon in prev else ""
+        return f'{mon[4:]}月 <b>{oi[mon]:,.0f}</b>{d}'
+    share = oi[nxt] / (oi[near] + oi[nxt]) * 100
+    html = (f'<div class="subnote">轉倉(全市場未平倉)｜結算 {expiry:%m/%d}'
+            f'{"(今日)" if left == 0 else f"(剩 {left} 天)"}<br>'
+            f'{cell(near)} → {cell(nxt)}｜佔 {share:.0f}%</div>')
+    if left == 0 and pdd:
+        cur = conn.execute("SELECT foreign_net, foreign_trade FROM futures_inst "
+                           "WHERE contract='台指期' AND data_date=?", (dd,)).fetchone()
+        pre = conn.execute("SELECT foreign_net FROM futures_inst "
+                           "WHERE contract='台指期' AND data_date=?", (pdd,)).fetchone()
+        if cur and pre and cur[1] is not None:
+            exp = cur[1] - (cur[0] - pre[0])      # 帶進結算的近月淨部位
+            side = "淨多" if exp > 0 else "淨空"
+            html += (f'<div class="subnote">外資留倉到結算 <b>{side} {abs(exp):,.0f} 口</b>'
+                     f'<span class="muted">(全日交易淨 − 淨OI Δ)</span></div>')
+    return html
+
+
 def _sec_futures(conn):
     from sources.futures_traders import CONTRACTS, _foreign_cost
     dates = [r[0] for r in conn.execute(
@@ -263,7 +307,8 @@ def _sec_futures(conn):
         ltp = conn.execute("SELECT buy5,buy10,sell5,sell10 FROM futures_lt "
                            "WHERE contract=? AND data_date=?",
                            (disp, dates[1] if len(dates) > 1 else "")).fetchone()
-        ic = conn.execute("SELECT foreign_net,trust_net,dealer_net FROM futures_inst "
+        ic = conn.execute("SELECT foreign_net,trust_net,dealer_net,"
+                          "foreign_trade,trust_trade,dealer_trade FROM futures_inst "
                           "WHERE contract=? AND data_date=?",
                           (disp, idates[0] if idates else "")).fetchone()
         ip = conn.execute("SELECT foreign_net,trust_net,dealer_net FROM futures_inst "
@@ -271,10 +316,18 @@ def _sec_futures(conn):
                           (disp, idates[1] if len(idates) > 1 else "")).fetchone()
         if not lt and not ic:
             continue
-        rows = []
+        rows, gaps = [], []
         if ic:
             for i, who in ((0, "外資"), (1, "投信"), (2, "自營")):
-                rows.append(_trow(who, ic[i], (ic[i] - ip[i]) if ip else None))
+                chg = (ic[i] - ip[i]) if ip else None
+                # 前日Δ(未平倉變化)與全日交易淨差太多 = 有非交易的部位變動
+                # (結算到期、帳戶間部位移轉等),Δ 不能當成當天買賣
+                mark = ""
+                if chg is not None and ic[3 + i] is not None \
+                        and abs(chg - ic[3 + i]) > 300:
+                    mark = '<span class="muted">※</span>'
+                    gaps.append(f'{who} {_sgn(chg - ic[3 + i])}')
+                rows.append(_trow(who, ic[i], chg, mark))
         oi_txt = ""
         if lt:
             b5, b10, s5, s10, oi = lt
@@ -286,6 +339,9 @@ def _sec_futures(conn):
             oi_txt = f'<span class="oi">未平倉 {oi:,.0f} 口</span>'
         table = ('<table><tr><th>身份</th><th class="num">淨部位(口)</th>'
                  '<th class="num">前日Δ</th></tr>' + "".join(rows) + '</table>')
+        if gaps:
+            table += (f'<div class="subnote">※ 前日Δ 與全日交易淨差:{"、".join(gaps)} 口'
+                      '<span class="muted">(到期、部位移轉等非交易變動)</span></div>')
         # 台指期:今日交易拆日盤/夜盤(全日交易淨額 − 夜盤交易淨額)
         trade_html = ""
         if disp == "台指期":
@@ -299,6 +355,8 @@ def _sec_futures(conn):
                     "WHERE contract='台指' AND data_date=?",
                     (idates[0],)).fetchone()
                 trade_html = _trade_table(ft, nt)
+            if idates:
+                trade_html += _roll_html(conn, idates[0])
         costhtml = ""
         if disp == "台指期" and cost:
             c, settle, pos, pnl, cstart = cost
@@ -761,6 +819,7 @@ def _sec_etf(conn, etf):
 
     du = ((fc["units"] - fp["units"]) / fp["units"] * 100
           if fc["units"] and fp["units"] else 0)
+    size = f"規模 {ae._money(fc['total_assets'])}｜" if fc["total_assets"] else ""
 
     def row(left, right, cls):
         return (f'<div class="etfrow"><span>{left}</span>'
@@ -788,15 +847,15 @@ def _sec_etf(conn, etf):
 
     return f"""
     <div class="card">
-      <div class="hd">📊 {etf} {ae.FUNDS[etf]['name']}<small>{prev_d[5:]}→{curr_d[5:]} 申贖{du:+.1f}%</small></div>
+      <div class="hd">📊 {etf} {ae.FUNDS[etf]['name']}<small>{size}<span style="white-space:nowrap">{prev_d[5:]}→{curr_d[5:]} 申贖{du:+.1f}%</span></small></div>
       <div class="bd">{''.join(body)}</div>
     </div>"""
 
 
 def render_etf(conn):
-    """主動式 ETF 持股異動:7 檔各一張卡,多欄排版。回傳 (png path, 資料日) 或 None。"""
-    from sources.active_etf import FUNDS
-    cards = [h for etf in sorted(FUNDS) if (h := _sec_etf(conn, etf))]
+    """主動式 ETF 持股異動:每檔一張卡、依規模由大到小,多欄排版。回傳 (png path, 資料日) 或 None。"""
+    from sources.active_etf import etfs_by_size
+    cards = [h for etf in etfs_by_size(conn) if (h := _sec_etf(conn, etf))]
     if not cards:
         return None
     dd = conn.execute("SELECT MAX(data_date) FROM fund_day").fetchone()[0]
