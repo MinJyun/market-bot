@@ -62,6 +62,12 @@ CREATE TABLE IF NOT EXISTS fut_price (
     settle      REAL,              -- 結算價
     settle_next REAL               -- 同日次月結算價(轉倉價差 = 本欄 − settle)
 );
+CREATE TABLE IF NOT EXISTS fut_month_oi (
+    data_date  TEXT NOT NULL,      -- YYYY-MM-DD
+    month      TEXT NOT NULL,      -- 到期月份 YYYYMM(不含週契約)
+    oi         REAL,               -- TX 一般時段收盤未沖銷口數(全市場,不分身份)
+    PRIMARY KEY (data_date, month)
+);
 """
 
 
@@ -86,6 +92,7 @@ def _fetch_prices(conn, start: date, end: date):
     text = raw.decode("big5", errors="replace")
     best = {}       # dd -> (volume, month, close, settle)
     bymonth = {}    # dd -> {month: settle}  同日各月份,算轉倉價差用
+    oirows = []     # (dd, month, oi)  各月份未平倉,看轉倉進度用
     for row in csv.reader(io.StringIO(text)):
         # 交易日期,契約,到期月份,開,高,低,收,漲跌,漲跌%,成交量,結算價,... ,交易時段
         if len(row) < 18 or row[1].strip() != "TX" or row[17].strip() != "一般":
@@ -99,6 +106,10 @@ def _fetch_prices(conn, start: date, end: date):
             continue
         dd = row[0].strip().replace("/", "-")
         bymonth.setdefault(dd, {})[month] = settle
+        try:
+            oirows.append((dd, month, float(row[11])))   # 未沖銷契約數
+        except ValueError:
+            pass
         if dd not in best or vol > best[dd][0]:
             best[dd] = (vol, month, close, settle)
     if best:
@@ -112,6 +123,9 @@ def _fetch_prices(conn, start: date, end: date):
                 "INSERT OR REPLACE INTO fut_price "
                 "(data_date,month,close,settle,settle_next) VALUES (?,?,?,?,?)",
                 rows)
+            conn.executemany(
+                "INSERT OR REPLACE INTO fut_month_oi (data_date,month,oi) "
+                "VALUES (?,?,?)", oirows)
         store.save_raw(NAME, max(best), "futDataDown", "csv", raw)
     return len(best)
 
