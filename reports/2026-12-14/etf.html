@@ -1,0 +1,122 @@
+<!DOCTYPE html><html><head><meta charset="utf-8">
+    <style>
+* { margin:0; padding:0; box-sizing:border-box;
+    font-family:'PingFang TC','Heiti TC',sans-serif; }
+body { width:1020px; background:#eef1f6; padding:10px; }
+.row { display:flex; gap:10px; margin-bottom:10px; }
+.card { background:#fff; border-radius:10px; overflow:hidden; flex:1;
+        box-shadow:0 1px 3px rgba(0,0,0,.12); }
+.hd { background:#1a2f5e; color:#fff; font-size:17px; font-weight:700;
+      padding:8px 14px; }
+.hd small { font-weight:400; opacity:.85; margin-left:8px; font-size:13px; }
+.bd { padding:10px 14px; }
+.up { color:#d0342c; } .dn { color:#1a8a4a; } .flat { color:#666; }
+table { width:100%; border-collapse:collapse; font-size:15px; }
+th { color:#555; font-weight:600; text-align:left; padding:5px 4px;
+     border-bottom:1px solid #dde; font-size:13px; }
+td { padding:5px 4px; border-bottom:1px solid #f0f2f6; }
+td.num, th.num { text-align:right; font-variant-numeric:tabular-nums; }
+.big { font-size:34px; font-weight:800; letter-spacing:.5px; }
+.mid { font-size:20px; font-weight:700; }
+.lbl { color:#667; font-size:13px; margin-top:8px; }
+.bars { display:flex; align-items:flex-end; gap:14px; height:120px;
+        margin:14px 6px 4px; }
+.bargrp { flex:1; display:flex; flex-direction:column; align-items:center;
+          height:100%; justify-content:flex-end; }
+.barv { font-size:13px; font-weight:700; margin-bottom:2px; }
+.bar { width:34px; border-radius:3px 3px 0 0; }
+.barn { font-size:13px; color:#555; margin-top:4px; }
+.cols { display:flex; gap:10px; }
+.col { flex:1; border:1px solid #e2e6ee; border-radius:8px; padding:8px 10px; }
+.colhd { text-align:center; font-weight:700; font-size:16px; padding:4px 0 6px; }
+.kv { display:flex; justify-content:space-between; font-size:14.5px;
+      padding:2.5px 0; gap:6px; }
+.kv span:first-child { white-space:nowrap; color:#445; }
+.kv b { font-variant-numeric:tabular-nums; text-align:right;
+        white-space:nowrap; }
+.sep { border-top:1px dashed #ccd3e0; margin:6px 0; }
+.donutwrap { display:flex; align-items:center; gap:14px; flex:1; }
+.donut { width:110px; height:110px; border-radius:50%; position:relative; }
+.donut .hole { position:absolute; inset:18px; background:#fff;
+               border-radius:50%; display:flex; align-items:center;
+               justify-content:center; font-weight:800; font-size:17px; }
+.legend { font-size:13.5px; line-height:1.7; }
+.dot { display:inline-block; width:10px; height:10px; border-radius:2px;
+       margin-right:5px; }
+.note { color:#778; font-size:12px; padding:2px 6px 8px; }
+.mgrid { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; }
+.mtile { border:1px solid #e2e6ee; border-radius:8px; padding:9px 12px; }
+.mname { color:#667; font-size:13.5px; }
+.mval { font-size:27px; font-weight:800; font-variant-numeric:tabular-nums;
+        line-height:1.15; }
+.mchg { font-size:14px; font-weight:700; }
+.etfcol { column-count:2; column-gap:10px; }
+.etfcol .card { flex:none; margin-bottom:10px; break-inside:avoid; }
+.etfrow { display:flex; justify-content:space-between; gap:10px;
+          font-size:14px; padding:2.5px 0; }
+.etfrow span { color:#334; }
+.etfrow b { font-variant-numeric:tabular-nums; white-space:nowrap; }
+.etfsub { font-size:13px; font-weight:700; color:#556; margin:6px 0 1px; }
+.etffut { font-size:13px; color:#7a5; font-weight:700; padding:2px 0; }
+.etfflat { color:#889; font-size:13.5px; padding:3px 0; }
+.banner { background:#1a2f5e; color:#fff; font-size:19px; font-weight:800;
+          padding:9px 14px; border-radius:10px; margin-bottom:10px; }
+.banner small { font-weight:400; opacity:.85; font-size:14px; margin-left:8px; }
+.oi { font-weight:400; font-size:12.5px; color:#889; margin-left:6px; }
+.subnote { font-size:12px; color:#556; padding:7px 2px 1px; text-align:center; }
+.muted { color:#8894a5; font-size:11.5px; margin-left:5px; }
+.chgsmall { font-size:11.5px; margin-left:4px; }
+.cols table { font-size:14px; }
+.cols th, .cols td { padding:4px 4px; }
+</style></head><body>
+    <div class="banner">📊 主動式ETF持股異動<small>12/14 資料</small></div>
+    <div class="etfcol">
+    <div class="card">
+      <div class="hd">📊 00981A 主動統一台股增長<small>規模 2,426.6億｜<span style="white-space:nowrap">12-11→12-14 申贖-0.0%</span></small></div>
+      <div class="bd"><div class="etffut">⚡ 台指期貨 1,533口(佔淨值4.7%)</div><div class="etfsub">➕ 加碼</div><div class="etfrow"><span>長榮航 +2,000,000股</span><b class="up">8,970萬</b></div><div class="etfsub">➖ 減碼</div><div class="etfrow"><span>聯發科 -446,000股</span><b class="dn">-15.4億</b></div></div>
+    </div>
+    <div class="card">
+      <div class="hd">📊 00406A 主動中信台灣收益<small>規模 1,760.2億｜<span style="white-space:nowrap">12-11→12-14 申贖+1.1%</span></small></div>
+      <div class="bd"><div class="etffut">⚡ 202612臺股期貨 3,330口(佔淨值14.0%)</div><div class="etffut">⚡ 202701臺股期貨 2,470口(佔淨值10.5%)</div><div class="etfrow"><span>🆕 中華航空 +9,500,000股</span><b class="up">2.1億</b></div><div class="etfsub">➕ 加碼</div><div class="etfrow"><span>202701臺股期貨 +2,200口</span><b class="up">164.0億</b></div><div class="etfrow"><span>日月光投資控股 +800,000股</span><b class="up">4.0億</b></div><div class="etfrow"><span>富世達股份有限公司 +250,000股</span><b class="up">3.4億</b></div><div class="etfrow"><span>台達電子工業 +280,000股</span><b class="up">2.6億</b></div><div class="etfrow"><span>旺矽科技 +55,000股</span><b class="up">2.2億</b></div><div class="etfflat">…另 4 筆</div><div class="etfsub">➖ 減碼</div><div class="etfrow"><span>202612臺股期貨 -2,100口</span><b class="dn">-155.8億</b></div><div class="etfrow"><span>嘉基科技 -140,000股</span><b class="dn">-3,227萬</b></div></div>
+    </div>
+    <div class="card">
+      <div class="hd">📊 00403A 主動統一升級50<small>規模 1,077.9億｜<span style="white-space:nowrap">12-11→12-14 申贖-0.1%</span></small></div>
+      <div class="bd"><div class="etfrow"><span>🆕 元太 +400,000股</span><b class="up">5,420萬</b></div><div class="etfsub">➕ 加碼</div><div class="etfrow"><span>健策 +40,000股</span><b class="up">2.0億</b></div><div class="etfrow"><span>文曄 +500,000股</span><b class="up">8,325萬</b></div><div class="etfrow"><span>上銀 +109,000股</span><b class="up">3,096萬</b></div><div class="etfsub">➖ 減碼</div><div class="etfrow"><span>南電 -1,650,000股</span><b class="dn">-8.5億</b></div><div class="etfrow"><span>金像電 -474,000股</span><b class="dn">-3.0億</b></div><div class="etfrow"><span>光聖 -70,000股</span><b class="dn">-6,090萬</b></div><div class="etfrow"><span>京元電子 -200,000股</span><b class="dn">-3,180萬</b></div></div>
+    </div>
+    <div class="card">
+      <div class="hd">📊 00991A 主動復華未來50<small>規模 513.6億｜<span style="white-space:nowrap">12-11→12-14 申贖+0.0%</span></small></div>
+      <div class="bd"><div class="etfsub">➕ 加碼</div><div class="etfrow"><span>研華股份 +250,000股</span><b class="up">1.7億</b></div><div class="etfrow"><span>智邦科技 +100,000股</span><b class="up">1.7億</b></div><div class="etfrow"><span>健策精密 +13,000股</span><b class="up">6,532萬</b></div><div class="etfrow"><span>旺矽科技 +11,000股</span><b class="up">4,318萬</b></div><div class="etfsub">➖ 減碼</div><div class="etfrow"><span>金像電子 -139,000股</span><b class="dn">-8,896萬</b></div><div class="etfrow"><span>廣達電腦 -196,000股</span><b class="dn">-5,194萬</b></div><div class="etfrow"><span>鴻海精密 -245,000股</span><b class="dn">-5,120萬</b></div><div class="etfrow"><span>緯創資通 -343,000股</span><b class="dn">-5,025萬</b></div><div class="etfrow"><span>聚陽實業 -100,000股</span><b class="dn">-2,675萬</b></div><div class="etfflat">…另 1 筆</div></div>
+    </div>
+    <div class="card">
+      <div class="hd">📊 00982A 主動群益台灣強棒<small>規模 366.5億｜<span style="white-space:nowrap">12-10→12-11 申贖-0.7%</span></small></div>
+      <div class="bd"><div class="etfsub">➕ 加碼</div><div class="etfrow"><span>聖暉* +400,000股</span><b class="up">2.7億</b></div><div class="etfrow"><span>楠梓電 +1,200,000股</span><b class="up">1.5億</b></div><div class="etfsub">➖ 減碼</div><div class="etfrow"><span>愛普* -358,000股</span><b class="dn">-1.6億</b></div></div>
+    </div>
+    <div class="card">
+      <div class="hd">📊 00992A 主動群益科技創新<small>規模 363.0億｜<span style="white-space:nowrap">12-10→12-11 申贖-1.1%</span></small></div>
+      <div class="bd"><div class="etfrow"><span>❌ 清倉 南亞科</span><b class="dn">4.2億</b></div><div class="etfrow"><span>❌ 清倉 技嘉</span><b class="dn">1.2億</b></div></div>
+    </div>
+    <div class="card">
+      <div class="hd">📊 00988A 主動統一全球創新<small>規模 342.4億｜<span style="white-space:nowrap">12-10→12-11 申贖-0.4%</span></small></div>
+      <div class="bd"><div class="etfflat">持股無變動</div></div>
+    </div>
+    <div class="card">
+      <div class="hd">📊 00400A 主動國泰動能高息<small>規模 263.2億｜<span style="white-space:nowrap">12-11→12-14 申贖-0.0%</span></small></div>
+      <div class="bd"><div class="etfrow"><span>🆕 創意 +21,000股</span><b class="up">1.3億</b></div><div class="etfrow"><span>❌ 清倉 大  量</span><b class="dn">6,516萬</b></div><div class="etfsub">➕ 加碼</div><div class="etfrow"><span>世界先進 +1,123,000股</span><b class="up">1.2億</b></div><div class="etfrow"><span>頎邦 +965,000股</span><b class="up">1.2億</b></div><div class="etfrow"><span>永豐金 +1,672,000股</span><b class="up">6,096萬</b></div><div class="etfsub">➖ 減碼</div><div class="etfrow"><span>環球晶 -400,000股</span><b class="dn">-2.0億</b></div><div class="etfrow"><span>旺矽 -33,000股</span><b class="dn">-1.3億</b></div></div>
+    </div>
+    <div class="card">
+      <div class="hd">📊 00990A 主動元大AI新經濟<small>規模 254.8億｜<span style="white-space:nowrap">12-10→12-11 申贖-1.6%</span></small></div>
+      <div class="bd"><div class="etfrow"><span>🆕 ROYALTY PHARMA PLC- CL A +88,800股</span><b class="up">2.0億</b></div><div class="etfrow"><span>❌ 清倉 RESONAC HOLDINGS CORP</span><b class="dn">2.9億</b></div><div class="etfrow"><span>❌ 清倉 IBIDEN CO LTD</span><b class="dn">2.9億</b></div><div class="etfrow"><span>❌ 清倉 DATADOG INC - CLASS A</span><b class="dn">2.7億</b></div><div class="etfrow"><span>❌ 清倉 COHERENT CORP</span><b class="dn">2.5億</b></div><div class="etfrow"><span>❌ 清倉 台光電</span><b class="dn">2.4億</b></div><div class="etfrow"><span>❌ 清倉 SEMTECH CORP</span><b class="dn">2.4億</b></div><div class="etfrow"><span>❌ 清倉 MEIKO ELECTRONICS CO LTD</span><b class="dn">2.3億</b></div><div class="etfrow"><span>❌ 清倉 日月光投控</span><b class="dn">1.9億</b></div><div class="etfrow"><span>❌ 清倉 SEAGATE TECHNOLOGY HOLDINGS</span><b class="dn">1.7億</b></div><div class="etfsub">➕ 加碼</div><div class="etfrow"><span>CISCO SYSTEMS INC +6,600股</span><b class="up">2,575萬</b></div><div class="etfrow"><span>ROBLOX CORP -CLASS A +6,100股</span><b class="up">1,445萬</b></div><div class="etfsub">➖ 減碼</div><div class="etfrow"><span>ADVANCED MICRO DEVICES -23,040股</span><b class="dn">-3.2億</b></div><div class="etfrow"><span>聯發科 -75,000股</span><b class="dn">-2.6億</b></div></div>
+    </div>
+    <div class="card">
+      <div class="hd">📊 00407A 主動凱基台灣<small>規模 176.9億｜<span style="white-space:nowrap">12-11→12-14 申贖+0.0%</span></small></div>
+      <div class="bd"><div class="etfrow"><span>🆕 穩懋 +140,000股</span><b class="up">7,074萬</b></div><div class="etfrow"><span>❌ 清倉 臻鼎-KY</span><b class="dn">1.9億</b></div><div class="etfsub">➕ 加碼</div><div class="etfrow"><span>健策 +30,000股</span><b class="up">1.5億</b></div><div class="etfrow"><span>智邦 +33,000股</span><b class="up">5,466萬</b></div><div class="etfsub">➖ 減碼</div><div class="etfrow"><span>緯創 -1,050,000股</span><b class="dn">-1.5億</b></div><div class="etfrow"><span>南亞 -700,000股</span><b class="dn">-1.4億</b></div><div class="etfrow"><span>富世達 -97,000股</span><b class="dn">-1.3億</b></div><div class="etfrow"><span>金像電 -180,000股</span><b class="dn">-1.2億</b></div></div>
+    </div>
+    <div class="card">
+      <div class="hd">📊 00415A 主動群益核心50<small>規模 103.5億｜<span style="white-space:nowrap">12-10→12-11 申贖-0.1%</span></small></div>
+      <div class="bd"><div class="etfflat">持股無變動</div></div>
+    </div>
+    <div class="card">
+      <div class="hd">📊 00418A 主動復華台灣新星<small>規模 72.7億｜<span style="white-space:nowrap">12-11→12-14 申贖+0.0%</span></small></div>
+      <div class="bd"><div class="etfrow"><span>🆕 新代科技 +40,000股</span><b class="up">5,300萬</b></div><div class="etfsub">➖ 減碼</div><div class="etfrow"><span>金像電子 -57,000股</span><b class="dn">-3,648萬</b></div><div class="etfrow"><span>鴻勁精密 -8,000股</span><b class="dn">-2,148萬</b></div></div>
+    </div></div>
+    </body></html>
