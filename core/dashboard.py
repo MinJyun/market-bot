@@ -275,7 +275,7 @@ def _roll_html(conn, dd):
     share = oi[nxt] / (oi[near] + oi[nxt]) * 100
     html = (f'<div class="subnote">轉倉(全市場未平倉)｜結算 {expiry:%m/%d}'
             f'{"(今日)" if left == 0 else f"(剩 {left} 天)"}<br>'
-            f'{cell(near)} → {cell(nxt)}｜佔 {share:.0f}%</div>')
+            f'{cell(near)} → {cell(nxt)}<span style="white-space:nowrap">｜佔 {share:.0f}%</span></div>')
     if left == 0 and pdd:
         cur = conn.execute("SELECT foreign_net, foreign_trade FROM futures_inst "
                            "WHERE contract='台指期' AND data_date=?", (dd,)).fetchone()
@@ -289,8 +289,38 @@ def _roll_html(conn, dd):
     return html
 
 
+def _pnl_html(conn):
+    """台指期預估損益欄:外資、投信的未平倉成本 / 未實現 / 年度已實現(估算)。"""
+    from sources.futures_traders import foreign_summary
+    rows, rolls, fs = [], [], None
+    for who, label in (("foreign", "外資"), ("trust", "投信")):
+        s = foreign_summary(conn, who)
+        if not s or not s["cost"]:
+            continue
+        fs = s
+        rows.append(f'<tr><td>{label}</td><td class="num">{_n(s["cost"])}</td>'
+                    f'<td class="num">{_sgn(s["unreal"], 1 if abs(s["unreal"]) < 100 else 0)}</td>'
+                    f'<td class="num"><b>{_sgn(s["ytd"])}</b></td></tr>')
+        if s["roll_month"]:
+            rolls.append(f'{label} {s["roll_month"]:+,.0f}')
+    if not rows:
+        return ""
+    notes = [f'結算 {_n(fs["settle"])}']
+    if not fs["ytd_from"].endswith("01-01"):
+        notes.append(f'已實現自 {fs["ytd_from"][5:].replace("-", "/")} 起算')
+    if rolls:
+        notes.append(f'本月轉倉已實現:{"、".join(rolls)} 億')
+    return ('<div class="colhd">台指期預估損益<span class="oi">億</span></div>'
+            '<table><tr><th>身份</th><th class="num">未平倉成本</th>'
+            f'<th class="num">未實現</th><th class="num">{fs["year"]}已實現</th></tr>'
+            + "".join(rows) + '</table>'
+            f'<div class="subnote">{"<br>".join(notes)}</div>'
+            '<div class="subnote muted">估算:外資/投信未平倉不分月份,轉倉期依全市場分月未平倉'
+            '推估並以結算日實際留倉校正;進出場價一律用結算價。投信部位多屬 ETF,盈虧歸受益人。</div>')
+
+
 def _sec_futures(conn):
-    from sources.futures_traders import CONTRACTS, _foreign_cost
+    from sources.futures_traders import CONTRACTS
     dates = [r[0] for r in conn.execute(
         "SELECT DISTINCT data_date FROM futures_lt ORDER BY data_date DESC LIMIT 2")]
     idates = [r[0] for r in conn.execute(
@@ -298,8 +328,7 @@ def _sec_futures(conn):
     if not dates and not idates:
         return ""
     curr = dates[0] if dates else idates[0]
-    cost = _foreign_cost(conn)
-    cols = []
+    blocks = {}
     for disp in CONTRACTS.values():
         lt = conn.execute("SELECT buy5,buy10,sell5,sell10,oi FROM futures_lt "
                           "WHERE contract=? AND data_date=?",
@@ -357,16 +386,16 @@ def _sec_futures(conn):
                 trade_html = _trade_table(ft, nt)
             if idates:
                 trade_html += _roll_html(conn, idates[0])
-        costhtml = ""
-        if disp == "台指期" and cost:
-            c, settle, pos, pnl, cstart = cost
-            cls = "up" if pnl >= 0 else "dn"
-            costhtml = (f'<div class="subnote">外資估算成本 <b>{_n(c)}</b>｜結算 {_n(settle)}'
-                        f'｜<span class="{cls}">{"浮盈" if pnl >= 0 else "浮虧"} '
-                        f'{abs(pnl):,.0f} 億</span>'
-                        f'<span class="muted">自{cstart[5:]}</span></div>')
-        cols.append(f'<div class="col"><div class="colhd">{disp}{oi_txt}</div>'
-                    f'{table}{trade_html}{costhtml}</div>')
+        blocks[disp] = (f'<div class="colhd">{disp}{oi_txt}</div>'
+                        f'{table}{trade_html}')
+    cols = []
+    if "台指期" in blocks:
+        cols.append(f'<div class="col">{blocks["台指期"]}</div>')
+    small = [blocks[k] for k in ("電子期", "金融期") if k in blocks]
+    if small:
+        cols.append('<div class="col">' + '<div style="height:14px"></div>'.join(small) + '</div>')
+    if (pnl := _pnl_html(conn)):
+        cols.append(f'<div class="col">{pnl}</div>')
     return f"""
     <div class="card">
       <div class="hd">📊 期貨機構籌碼<small>{curr[5:].replace('-', '/')}(未平倉多空淨額/口,+多 −空;前五/十大為特定法人淨)</small></div>

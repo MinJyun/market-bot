@@ -3,10 +3,10 @@
 追蹤台指期/電子期/金融期,一則訊息同時呈現:
   1. 三大法人未平倉「多空淨額」(外資/投信/自營)—— 各身份別的整體淨部位。
   2. 大額交易人「前五大/前十大交易人(特定法人)」淨部位 —— 最大帳戶的集中度。
-  3. 台指期外資「估算成本」:逐日以「淨部位增量 × 當日近月結算價」累積攤入
-     (加碼攤入、減碼不動、翻向重置),搭配浮動損益。**這是估算**:期交所
-     只公布按結算價計的未平倉市值,不公布成本;盤中成交價、跨月轉倉價差、
-     價差單都無法反映,趨勢參考用。
+  3. 台指期外資損益估算(foreign_summary):分「未實現」(現有未平倉 vs 其估算
+     均價)與「年度已實現」(減碼、翻向、轉倉、留倉到結算)。外資不分月份,
+     轉倉期依全市場分月 OI 推估、以結算日實際留倉校正(見 _foreign_pnl)。
+     **這是估算**:進出場價一律用結算價,趨勢參考用。
 
 兩者母體不同:三大法人是把「所有外資(或投信/自營)帳戶」加總;大額交易人的
 「特定法人」只看部位最大的前 5/10 個帳戶中的法人。故可能外資整體淨空、但前十大
@@ -66,6 +66,7 @@ CREATE TABLE IF NOT EXISTS fut_month_oi (
     data_date  TEXT NOT NULL,      -- YYYY-MM-DD
     month      TEXT NOT NULL,      -- 到期月份 YYYYMM(不含週契約)
     oi         REAL,               -- TX 一般時段收盤未沖銷口數(全市場,不分身份)
+    settle     REAL,               -- 該月份當日結算價(結算日即最後結算價)
     PRIMARY KEY (data_date, month)
 );
 """
@@ -81,6 +82,9 @@ def init(conn):
     if "settle_next" not in {r[1] for r in
                              conn.execute("PRAGMA table_info(fut_price)")}:
         conn.execute("ALTER TABLE fut_price ADD COLUMN settle_next REAL")
+    if "settle" not in {r[1] for r in
+                        conn.execute("PRAGMA table_info(fut_month_oi)")}:
+        conn.execute("ALTER TABLE fut_month_oi ADD COLUMN settle REAL")
 
 
 # ================================================================ 台指期價格
@@ -92,7 +96,7 @@ def _fetch_prices(conn, start: date, end: date):
     text = raw.decode("big5", errors="replace")
     best = {}       # dd -> (volume, month, close, settle)
     bymonth = {}    # dd -> {month: settle}  同日各月份,算轉倉價差用
-    oirows = []     # (dd, month, oi)  各月份未平倉,看轉倉進度用
+    oirows = []     # (dd, month, oi, settle)  各月份未平倉與結算價,估轉倉用
     for row in csv.reader(io.StringIO(text)):
         # 交易日期,契約,到期月份,開,高,低,收,漲跌,漲跌%,成交量,結算價,... ,交易時段
         if len(row) < 18 or row[1].strip() != "TX" or row[17].strip() != "一般":
@@ -107,7 +111,9 @@ def _fetch_prices(conn, start: date, end: date):
         dd = row[0].strip().replace("/", "-")
         bymonth.setdefault(dd, {})[month] = settle
         try:
-            oirows.append((dd, month, float(row[11])))   # 未沖銷契約數
+            # 結算日到期月份結算價欄為 0,以收盤價近似最後結算價(13:30 收盤,
+            # 最後結算價為現貨最後 30 分鐘均價,兩者相近)
+            oirows.append((dd, month, float(row[11]), settle or close))   # 未沖銷契約數
         except ValueError:
             pass
         if dd not in best or vol > best[dd][0]:
@@ -124,46 +130,123 @@ def _fetch_prices(conn, start: date, end: date):
                 "(data_date,month,close,settle,settle_next) VALUES (?,?,?,?,?)",
                 rows)
             conn.executemany(
-                "INSERT OR REPLACE INTO fut_month_oi (data_date,month,oi) "
-                "VALUES (?,?,?)", oirows)
+                "INSERT OR REPLACE INTO fut_month_oi (data_date,month,oi,settle) "
+                "VALUES (?,?,?,?)", oirows)
         store.save_raw(NAME, max(best), "futDataDown", "csv", raw)
     return len(best)
 
 
 # ================================================================ 成本估算
-def _foreign_cost(conn):
-    """外資台指期估算成本:加碼以當日結算價攤入、減碼不動、翻向重置、轉倉墊價差。
+ROLL_WINDOW = 7   # 到期前幾天(日曆日)起視為轉倉期
 
-    **轉倉價差**:結算後成交量move到次月,fut_price 取的「成交量最大月份」
-    就換了標的,但淨部位不變 —— 只看部位增減的話成本會完全不動,而實際上
-    部位是以次月價格重新建立的。台指期次月一向正價差(2025-09~2026-10 的 13
-    次轉倉全為正,+8 ~ +355 點),不墊就會系統性低估成本:2026-03 起算至
-    2026-10 共 7 次轉倉、合計 +1,197 點,正是估算成本與期交所未平倉均價
-    差距的主因。整個部位都要轉倉,故與部位大小無關,直接把價差加進成本。
-    (近似:實務上外資分散數日轉倉,這裡以切換當日的單日價差代表。)
 
-    回傳 (成本, 最新結算價, 淨部位口數, 浮動損益億, 起算日) 或 None(資料不足)。
+def _foreign_pnl(conn, who="foreign"):
+    """外資台指期分月部位估算:已實現 / 未實現分開。
+
+    外資淨未平倉只有總數、不分月份,這裡假設**轉倉期(到期前 ROLL_WINDOW 天)
+    外資近月/次月的比例與全市場相同**(fut_month_oi),其餘日子全部在近月:
+    - 次月佔比每日增加的部分 = 當天轉過去的量:近月那份以近月結算價實現,
+      次月那份以次月結算價建倉 → 次月均價由轉倉期逐日加權而成。
+    - 結算日還留在近月的部分以最後結算價(近似為當日收盤)實現。
+    - 非轉倉期:加碼以結算價攤入、減碼以結算價實現、翻向整筆實現後重建。
+    出場/進場價一律用當日結算價(非實際成交價),只能當估算。
+
+    回傳 (lots, events, last_date, start):
+      lots  {月份: (口數 signed, 均價, 最新結算價)}
+      events [(日期, 類別 '轉倉'|'結算'|'減碼'|'翻向', 月份, 口數 signed, 損益億)]
     """
-    rows = conn.execute(
-        "SELECT i.data_date, i.foreign_net, p.settle, p.month, p.settle_next "
-        "FROM futures_inst i JOIN fut_price p ON p.data_date = i.data_date "
-        "WHERE i.contract = '台指期' ORDER BY i.data_date").fetchall()
+    mons, expiry = {}, {}
+    for dd, m, oi, st in conn.execute(
+            "SELECT data_date, month, oi, settle FROM fut_month_oi "
+            "WHERE settle > 0 ORDER BY data_date"):
+        mons.setdefault(dd, {})[m] = (oi or 0, st)
+        expiry[m] = dd                         # 最後出現日 = 到期日
+    inst = conn.execute(
+        f"SELECT data_date, {who}_net, {who}_trade FROM futures_inst "
+        "WHERE contract='台指期' ORDER BY data_date").fetchall()
+    rows = [(dd, p) for dd, p, _ in inst if dd in mons]
     if len(rows) < 2:
         return None
-    start, pos, cost = rows[0][0], rows[0][1], rows[0][2]
-    prev_month, prev_settle, prev_next = rows[0][3], rows[0][2], rows[0][4]
-    for dd, net, settle, month, settle_next in rows[1:]:
-        if month != prev_month and prev_next and prev_settle:
-            cost += prev_next - prev_settle     # 轉倉:成本平移一個價差
-        if pos == 0 or (pos > 0) != (net > 0):     # 空手或翻向:整筆以今日價重置
-            cost, start = settle, dd
-        elif abs(net) > abs(pos):                   # 同向加碼:增量攤入
-            cost = (cost * abs(pos) + settle * (abs(net) - abs(pos))) / abs(net)
-        pos = net                                   # 減碼:成本不動
-        prev_month, prev_settle, prev_next = month, settle, settle_next
-    settle = rows[-1][2]
-    pnl = (settle - cost) * pos * 200 / 1e8         # 台指期每點 200 元
-    return cost, settle, pos, pnl, start
+    # 校正:外資轉得比全市場快(2026-03~12 結算前一天全市場約 15% 還在近月,
+    # 外資只剩 1~5%)。結算日「全日交易淨 − 淨OI Δ」= 外資實際留倉到結算的
+    # 口數,反推外資轉倉進度相對全市場的倍數;進行中的轉倉用歷月中位數。
+    ratio = {}
+    for i in range(1, len(inst)):
+        dd, pos, trade = inst[i]
+        pdd, ppos = inst[i - 1][0], inst[i - 1][1]
+        m = next((m for m in mons.get(dd, {}) if expiry[m] == dd), None)
+        if not m or trade is None or not ppos or pdd not in mons:
+            continue
+        pm = mons[pdd]
+        nxt = sorted(x for x in pm if x > m)[0]
+        s_end = pm[nxt][0] / ((pm[m][0] + pm[nxt][0]) or 1)
+        f_end = min(max(1 - (trade - (pos - ppos)) / ppos, 0.0), 1.0)
+        if s_end > 0:
+            ratio[m] = f_end / s_end
+    default = sorted(ratio.values())[len(ratio) // 2] if ratio else 1.0
+    lots, events, start = {}, [], rows[0][0]
+    for dd, pos in rows:
+        mm = mons[dd]
+        live = sorted(mm)
+        near, nxt = live[0], live[1]
+        left = (date.fromisoformat(expiry[near]) - date.fromisoformat(dd)).days
+        rolling = left <= ROLL_WINDOW
+        if left == 0:                          # 結算日:近月已到期,淨部位全在次月
+            target = {nxt: pos}
+        elif rolling:
+            s = mm[nxt][0] / ((mm[near][0] + mm[nxt][0]) or 1)
+            s = min(s * ratio.get(near, default), 1.0)
+            target = {near: pos * (1 - s), nxt: pos * s}
+        else:
+            target = {near: pos}
+        for m in sorted(set(lots) | set(target)):
+            cur, cost = lots.get(m, (0.0, 0.0))
+            tgt = target.get(m, 0.0)
+            price = mm[m][1] if m in mm else cost
+            if cur and (tgt == 0 or (tgt > 0) != (cur > 0) or abs(tgt) < abs(cur)):
+                closed = cur if (tgt == 0 or (tgt > 0) != (cur > 0)) else cur - tgt
+                kind = ("結算" if m == near and left == 0 else
+                        "轉倉" if m == near and rolling else
+                        "翻向" if tgt and (tgt > 0) != (cur > 0) else "減碼")
+                events.append((dd, kind, m, closed,
+                               (price - cost) * closed * 200 / 1e8))
+                cur -= closed
+            if tgt and (not cur or (tgt > 0) == (cur > 0)) and abs(tgt) > abs(cur):
+                cost = (cost * abs(cur) + price * (abs(tgt) - abs(cur))) / abs(tgt)
+                cur = tgt
+            if cur:
+                lots[m] = (cur, cost)
+            else:
+                lots.pop(m, None)
+    last = rows[-1][0]
+    out = {m: (q, c, mons[last][m][1]) for m, (q, c) in lots.items()}
+    return out, events, last, start
+
+
+def foreign_summary(conn, who="foreign"):
+    """推播用摘要:未平倉成本/未實現 + 年度已實現(含本月轉倉)。
+
+    回傳 dict 或 None:cost(各月份估算部位按口數加權均價)、settle、pos、
+    unreal(億)、year、ytd(年度已實現,億)、ytd_from(該年資料起算日)、
+    roll_month(本月轉倉+結算已實現,億)。
+    """
+    r = _foreign_pnl(conn, who)
+    if not r:
+        return None
+    lots, events, last, start = r
+    qty = sum(abs(q) for q, _, _ in lots.values())
+    year = last[:4]
+    ytd_from = max(start, f"{year}-01-01")
+    return {
+        "cost": sum(abs(q) * c for q, c, _ in lots.values()) / qty if qty else None,
+        "settle": sum(abs(q) * st for q, _, st in lots.values()) / qty if qty else None,
+        "pos": sum(q for q, _, _ in lots.values()),
+        "unreal": sum((st - c) * q * 200 / 1e8 for q, c, st in lots.values()),
+        "year": year, "ytd_from": ytd_from,
+        "ytd": sum(e[4] for e in events if e[0] >= ytd_from),
+        "roll_month": sum(e[4] for e in events
+                          if e[0][:7] == last[:7] and e[1] in ("轉倉", "結算")),
+    }
 
 
 # ================================================================ 抓取
@@ -346,7 +429,6 @@ def build_message(conn):
         s = f"{'淨多' if net >= 0 else '淨空'}{abs(net):,.0f}口"
         return s + (f"（前日{chg:+,.0f}）" if chg is not None else "")
 
-    cost = _foreign_cost(conn)
 
     lines = [f"📊 期貨機構籌碼 {curr[5:].replace('-', '/')}"]
     for disp in CONTRACTS.values():
@@ -357,11 +439,15 @@ def build_message(conn):
             fchg = (ic[0] - ip[0]) if ip else None
             block.append(f"　三大法人淨:外資{signed(ic[0], fchg)} "
                          f"投信{ic[1]:+,.0f} 自營{ic[2]:+,.0f}")
-        if disp == "台指期" and cost:
-            c, settle, pos, pnl, cstart = cost
-            block.append(f"　外資成本(估) {c:,.0f},結算 {settle:,.0f},"
-                         f"{'浮盈' if pnl >= 0 else '浮虧'}{abs(pnl):,.0f}億"
-                         f"(自{cstart[5:].replace('-', '/')}累計)")
+        if disp == "台指期":
+            for who, label in (("foreign", "外資"), ("trust", "投信")):
+                f = foreign_summary(conn, who)
+                if not f or not f["cost"]:
+                    continue
+                since = "" if f["ytd_from"].endswith("01-01") else f"({f['ytd_from'][5:].replace('-', '/')}起)"
+                roll = f",本月轉倉{f['roll_month']:+,.0f}億" if f["roll_month"] else ""
+                block.append(f"　{label}未平倉成本(估) {f['cost']:,.0f},未實現{f['unreal']:+,.1f}億,"
+                             f"{f['year']}已實現{since}{f['ytd']:+,.0f}億{roll}")
         c = lt(curr, disp)
         if c:
             b5, b10, s5, s10, oi = c
