@@ -132,9 +132,13 @@ def _fetch_uni(etf, target=None):
         if asset["AssetCode"] not in ("ST", "GD") or not asset["Details"]:
             continue
         for row in asset["Details"]:
+            code, name = row["DetailCode"].strip(), row["DetailName"].strip()
+            # 期貨同代號(TX)可同時持有多個月份(轉倉期間),代號/名稱帶上月份才不會撞主鍵
+            if asset["AssetCode"] == "GD" and (mth := (row.get("MTH") or "").strip()):
+                code, name = code + mth.replace("/", ""), mth + name
             holdings.append({
-                "code": row["DetailCode"].strip(),
-                "name": row["DetailName"].strip(),
+                "code": code,
+                "name": name,
                 "shares": row["Share"],
                 "amount": row["Amount"],
                 "weight": row["NavRate"],
