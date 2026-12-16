@@ -41,6 +41,13 @@ CREATE TABLE IF NOT EXISTS fut_night (
     chg REAL, chg_pct REAL,       -- 漲跌(vs 前一日結算價)
     volume REAL
 );
+CREATE TABLE IF NOT EXISTS fut_night_month (
+    data_date TEXT NOT NULL,      -- 歸屬交易日
+    month     TEXT NOT NULL,      -- 契約月份 YYYYMM,或價差單 YYYYMM/YYYYMM
+    close REAL, chg REAL,         -- 收盤、漲跌(價差單無漲跌 → NULL)
+    volume REAL,
+    PRIMARY KEY (data_date, month)
+);
 CREATE TABLE IF NOT EXISTS fut_night_inst (
     data_date TEXT NOT NULL,      -- 歸屬交易日
     contract  TEXT NOT NULL,      -- 台指/小台/微台
@@ -73,10 +80,19 @@ def fetch(conn):
             "queryEndDate": f"{date.today() + timedelta(days=4):%Y/%m/%d}"})
         text = raw.decode("big5", errors="replace")
         best = {}  # dd -> (volume, row)
+        months = []  # 各月份與價差單,結算週顯示次月用
         for row in csv.reader(io.StringIO(text)):
-            if (len(row) < 18 or row[1].strip() != "TX"
-                    or row[17].strip() != "盤後"
-                    or not row[2].strip().isdigit()):
+            if len(row) < 18 or row[1].strip() != "TX" or row[17].strip() != "盤後":
+                continue
+            mon = row[2].strip()
+            if mon.replace("/", "").isdigit():
+                try:
+                    c, v = float(row[6]), float(row[9])
+                    ch = float(row[7]) if mon.isdigit() else None
+                    months.append((row[0].strip().replace("/", "-"), mon, c, ch, v))
+                except ValueError:
+                    pass
+            if not mon.isdigit():
                 continue
             try:
                 vals = [float(str(x).replace(",", "").replace("%", ""))
@@ -93,6 +109,8 @@ def fetch(conn):
             conn.executemany(
                 "INSERT OR REPLACE INTO fut_night VALUES (?,?,?,?,?,?,?,?,?)",
                 [r for _, r in best.values()])
+            conn.executemany(
+                "INSERT OR REPLACE INTO fut_night_month VALUES (?,?,?,?,?)", months)
         latest = max(best)
         store.save_raw(NAME, latest, "futDataDown", "csv", raw)
         print(f"[fetch] fut_night 行情: {len(best)} 日(最新 {latest})")
@@ -137,6 +155,33 @@ def fetch(conn):
     return ["fut_night"] if len(fails) == 3 else []
 
 
+def roll_detail(conn, dd, main):
+    """結算週(近月到期前 7 天內)回傳另一個月份與價差單的夜盤行情,否則 None。
+
+    main 為夜盤卡顯示的月份(成交量最大);回傳
+    {"month", "close", "chg", "volume", "spread", "spread_close", "spread_vol"}。
+    到期日 = 近月第三個週三(與日盤轉倉區塊同一假設)。
+    """
+    import calendar
+    rows = {m: (c, ch, v) for m, c, ch, v in conn.execute(
+        "SELECT month, close, chg, volume FROM fut_night_month WHERE data_date=?", (dd,))}
+    singles = sorted(m for m in rows if m.isdigit())
+    if len(singles) < 2:
+        return None
+    near, nxt = singles[:2]
+    y, m = int(near[:4]), int(near[4:])
+    weds = [d for d in range(1, calendar.monthrange(y, m)[1] + 1)
+            if date(y, m, d).weekday() == 2]
+    if not 0 <= (date(y, m, weds[2]) - date.fromisoformat(dd)).days <= 7:
+        return None
+    other = nxt if main == near else near
+    c, ch, v = rows[other]
+    sp = rows.get(f"{near}/{nxt}")
+    return {"month": other, "close": c, "chg": ch, "volume": v,
+            "spread": rows[nxt][0] - rows[near][0],
+            "spread_close": sp[0] if sp else None, "spread_vol": sp[2] if sp else 0}
+
+
 def build_message(conn):
     # 跨越休市的早報(週一、連假收假後)不報夜盤:那段期間台股沒開,DB 裡最新
     # 的夜盤是休市前最後一晚、且已在當時的早報報過,重貼會被當成新資料
@@ -145,16 +190,21 @@ def build_message(conn):
     if cal.morning_mode(conn, date.today()) == "special":
         return None, {}
     row = conn.execute(
-        "SELECT data_date, close, chg, chg_pct, high, low, volume "
+        "SELECT data_date, close, chg, chg_pct, high, low, volume, month "
         "FROM fut_night ORDER BY data_date DESC LIMIT 1").fetchone()
     if not row:
         return None, {}
-    dd, close, chg, pct, high, low, vol = row
+    dd, close, chg, pct, high, low, vol, mon = row
     lines = [
         f"🌙 台指期夜盤 {dd[5:].replace('-', '/')}(凌晨5點收盤)",
-        f"收盤 {close:,.0f}（{chg:+,.0f},{pct:+.2f}%）",
+        f"收盤 {close:,.0f}（{chg:+,.0f},{pct:+.2f}%）{int(mon[4:])}月",
         f"高 {high:,.0f} 低 {low:,.0f},成交 {vol:,.0f} 口",
     ]
+    rd = roll_detail(conn, dd, mon)
+    if rd:
+        sp = (f",轉倉單 {rd['spread_vol']:,.0f} 口" if rd["spread_vol"] else "")
+        lines.append(f"{int(rd['month'][4:])}月 {rd['close']:,.0f}（{rd['chg']:+,.0f}）"
+                     f"量 {rd['volume']:,.0f}｜價差 {rd['spread']:+,.0f}{sp}")
 
     def who_fmt(fo, tr, de):
         return f"外資{fo:+,.0f} 投信{tr:+,.0f} 自營{de:+,.0f}"

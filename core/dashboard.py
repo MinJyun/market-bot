@@ -655,13 +655,20 @@ def _sec_macro(conn):
 
 
 def _sec_fut_night(conn):
-    from sources.fut_night import CONTRACTS
+    from sources.fut_night import CONTRACTS, roll_detail
     row = conn.execute(
-        "SELECT data_date, close, chg, chg_pct, high, low, volume "
+        "SELECT data_date, close, chg, chg_pct, high, low, volume, month "
         "FROM fut_night ORDER BY data_date DESC LIMIT 1").fetchone()
     if not row:
         return "", None
-    dd, close, chg, pct, high, low, vol = row
+    dd, close, chg, pct, high, low, vol, mon = row
+    rd = roll_detail(conn, dd, mon)
+    roll = ""
+    if rd:
+        sp = (f'，轉倉單 {rd["spread_vol"]:,.0f} 口' if rd["spread_vol"] else "")
+        roll = (f'<div class="lbl">{int(rd["month"][4:])}月 {rd["close"]:,.0f}'
+                f'（{_sgn(rd["chg"])}）量 {rd["volume"]:,.0f}'
+                f'<span style="white-space:nowrap">｜價差 {rd["spread"]:+,.0f}{sp}</span></div>')
     cls = "up" if chg > 0 else ("dn" if chg < 0 else "flat")
     arrow = "▲" if chg > 0 else ("▼" if chg < 0 else "—")
     inst = {r[0]: r[1:] for r in conn.execute(
@@ -711,10 +718,11 @@ def _sec_fut_night(conn):
     <div class="card">
       <div class="hd">🌙 台指期夜盤<small>{dd[5:].replace('-', '/')}(凌晨5點收盤,合併=台指+0.25小台+0.05微台)</small></div>
       <div class="bd">
-        <div class="lbl">收盤</div>
+        <div class="lbl">收盤（{int(mon[4:])}月）</div>
         <div class="big {cls}">{close:,.0f}</div>
         <div class="{cls}" style="font-size:16px;font-weight:700">{arrow} {abs(chg):,.0f}（{pct:+.2f}%）</div>
         <div class="lbl">高 {high:,.0f}　低 {low:,.0f}　成交 {vol:,.0f} 口</div>
+        {roll}
         {''.join(tables)}
       </div>
     </div>"""
