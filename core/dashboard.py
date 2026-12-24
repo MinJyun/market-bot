@@ -143,7 +143,8 @@ def _donut(title, ratio, chg, sell, buy, sell_lbl, buy_lbl):
 def _sec_index(conn):
     rows = conn.execute(
         "SELECT data_date, close, change_pts, change_pct, amount "
-        "FROM market_index ORDER BY data_date DESC LIMIT 2").fetchall()
+        "FROM market_index WHERE close IS NOT NULL "
+        "ORDER BY data_date DESC LIMIT 2").fetchall()
     if not rows:
         return "", ""
     dd, close, pts, pct, amount = rows[0]
@@ -152,6 +153,9 @@ def _sec_index(conn):
     amt_chg = ""
     if len(rows) > 1 and rows[1][4]:
         amt_chg = f'<div style="font-size:14px">較前日 {_sgn((amount - rows[1][4]) / 1e8)} 億</div>'
+    from sources.market_index import pending_close
+    wait = pending_close(conn)
+    wait = f'<div class="lbl">※ {wait} 收盤尚未公布</div>' if wait else ""
     html = f"""
     <div class="card" style="flex:0 0 300px">
       <div class="hd">📈 加權指數<small>{dd[5:].replace('-', '/')}</small></div>
@@ -160,7 +164,7 @@ def _sec_index(conn):
         <div class="big {cls}">{_n(close, 2)}</div>
         <div class="{cls}" style="font-size:16px;font-weight:700">{arrow} {abs(pts):,.2f}（{pct:+.2f}%）</div>
         <div class="lbl">成交金額</div>
-        <div class="mid">{amount / 1e8:,.0f} 億</div>{amt_chg}
+        <div class="mid">{amount / 1e8:,.0f} 億</div>{amt_chg}{wait}
       </div>
     </div>"""
     return html, dd

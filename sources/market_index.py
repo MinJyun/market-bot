@@ -141,10 +141,23 @@ def backfill(conn, days):
             print(f"[backfill] market_index {d:%Y-%m}: 失敗 — {e}")
 
 
+def pending_close(conn):
+    """已有開高低、收盤還沒公布的最新日期(MM/DD);沒有則 None。
+
+    盤後 MI_5MINS_HIST 先給開高低,FMTQIK 稍後才給收盤,空檔內抓到的列
+    close/change_*/amount 都是 NULL。
+    """
+    dd, close = conn.execute("SELECT data_date, close FROM market_index "
+                             "ORDER BY data_date DESC LIMIT 1").fetchone() or (None, 0)
+    return dd[5:].replace("-", "/") if dd and close is None else None
+
+
 def build_message(conn):
+    # 只取有收盤的列:收盤未公布時報前一交易日,標題日期即該日
     rows = conn.execute(
         "SELECT data_date, close, change_pts, change_pct, amount "
-        "FROM market_index ORDER BY data_date DESC LIMIT 2").fetchall()
+        "FROM market_index WHERE close IS NOT NULL "
+        "ORDER BY data_date DESC LIMIT 2").fetchall()
     if not rows:
         return None, {}
     dd, close, pts, pct, amount = rows[0]
@@ -157,4 +170,6 @@ def build_message(conn):
         if len(rows) > 1 and rows[1][4]:
             vol += f"（較前日{(amount - rows[1][4]) / 1e8:+,.0f}億）"
         lines.append(vol)
+    if wait := pending_close(conn):
+        lines.append(f"※ {wait} 收盤尚未公布")
     return "\n".join(lines), {"date": dd}

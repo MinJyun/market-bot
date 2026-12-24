@@ -748,7 +748,7 @@ def api_index(conn, q):
     try:
         px = _mk_rows(mk,
             "SELECT data_date, open, high, low, close, change_pts, change_pct,"
-            " amount FROM market_index WHERE open IS NOT NULL"
+            " amount FROM market_index WHERE open IS NOT NULL AND close IS NOT NULL"
             " ORDER BY data_date DESC LIMIT ?", (days,))[::-1]
         if not px:
             return {"error": "market_index 無開高低資料"}
