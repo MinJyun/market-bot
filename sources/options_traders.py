@@ -96,8 +96,8 @@ def fetch(conn):
                      d["sell10_all"], d["oi"], now))
         print(f"[fetch] options_traders 大額: 資料日 {dd},{len(rows)} 契約")
     except Exception as e:
-        fails.append("options_lt")
-        print(f"[fetch] options_traders 大額: 失敗 — {e}")
+        fails.append("大額")
+        print(f"[fetch] options_traders/大額: 失敗 — {e}")
     # 2) 三大法人
     try:
         html = taifex.get(INST_URL)
@@ -118,8 +118,8 @@ def fetch(conn):
                  tr.get("自營商", 0), store.now()))
         print(f"[fetch] options_traders 三大法人: 資料日 {dd}")
     except Exception as e:
-        fails.append("options_inst")
-        print(f"[fetch] options_traders 三大法人: 失敗 — {e}")
+        fails.append("三大法人")
+        print(f"[fetch] options_traders/三大法人: 失敗 — {e}")
     # 3) 三大法人買賣權分計
     try:
         html = taifex.get(CP_URL)
@@ -143,9 +143,9 @@ def fetch(conn):
                      t.get("自營商", 0), now))
         print(f"[fetch] options_traders 買賣權分計: 資料日 {dd}")
     except Exception as e:
-        fails.append("options_inst_cp")
-        print(f"[fetch] options_traders 買賣權分計: 失敗 — {e}")
-    return ["options_traders"] if len(fails) == 3 else []
+        fails.append("買賣權分計")
+        print(f"[fetch] options_traders/買賣權分計: 失敗 — {e}")
+    return store.fetch_result(NAME, fails, 3)
 
 
 def backfill(conn, days):

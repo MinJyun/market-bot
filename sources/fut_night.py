@@ -115,8 +115,8 @@ def fetch(conn):
         store.save_raw(NAME, latest, "futDataDown", "csv", raw)
         print(f"[fetch] fut_night 行情: {len(best)} 日(最新 {latest})")
     except Exception as e:
-        fails.append("price")
-        print(f"[fetch] fut_night 行情: 失敗 — {e}")
+        fails.append("行情")
+        print(f"[fetch] fut_night/行情: 失敗 — {e}")
     # 2) 期貨三大法人夜盤交易淨額(台指/小台/微台)
     try:
         html = taifex.get(INST_URL)
@@ -133,8 +133,8 @@ def fetch(conn):
                 "INSERT OR REPLACE INTO fut_night_inst VALUES (?,?,?,?,?)", rows)
         print(f"[fetch] fut_night 期貨法人: 資料日 {dd},{len(rows)} 契約")
     except Exception as e:
-        fails.append("inst")
-        print(f"[fetch] fut_night 期貨法人: 失敗 — {e}")
+        fails.append("期貨法人")
+        print(f"[fetch] fut_night/期貨法人: 失敗 — {e}")
     # 3) 選擇權三大法人夜盤交易淨額(Call/Put)
     try:
         html = taifex.get(OPT_URL)
@@ -150,9 +150,9 @@ def fetch(conn):
                   w.get("自營商", 0)) for side, w in cp.items()])
         print(f"[fetch] fut_night 選擇權法人: 資料日 {dd}")
     except Exception as e:
-        fails.append("opt")
-        print(f"[fetch] fut_night 選擇權法人: 失敗 — {e}")
-    return ["fut_night"] if len(fails) == 3 else []
+        fails.append("選擇權法人")
+        print(f"[fetch] fut_night/選擇權法人: 失敗 — {e}")
+    return store.fetch_result(NAME, fails, 3)
 
 
 def roll_detail(conn, dd, main):

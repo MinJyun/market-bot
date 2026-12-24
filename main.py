@@ -14,6 +14,7 @@ daily 會先把所有來源抓齊,才組訊息推播。
     --source active_etf                    # 只處理指定來源(可重複)
 """
 import argparse
+import json
 import sys
 from datetime import date, datetime
 
@@ -46,12 +47,24 @@ IMAGE_GROUPS = {"morning", "chips", "chips_pre", "etf", "stocks"}
 SOURCES = {s.NAME: s for _, _, members in GROUPS for s in members}
 
 
+def _write_fetch_status(failures):
+    """本輪抓取結果 data/fetch_status.json(只在 daily 寫,每輪覆蓋)。
+
+    部分失敗刻意不反映在結束碼(見 store.fetch_result),要看這裡或 log。
+    """
+    (store.BASE / "fetch_status.json").write_text(json.dumps(
+        {"time": store.now(), "failed": failures, "partial": store.PARTIAL},
+        ensure_ascii=False, indent=1), encoding="utf-8")
+
+
 def _write_daily_md(sections):
     """一天一份彙整檔 reports/<本機當天日期>/daily.md,含當天全部區塊。"""
     today = date.today().isoformat()
     out = store.REPORTS / today
     out.mkdir(parents=True, exist_ok=True)
     body = [f"# 每日市場籌碼 {today}", ""]
+    if store.PARTIAL:
+        body.append(f"> ⚠ 本輪部分抓取失敗:{'、'.join(store.PARTIAL)}\n")
     for title, text in sections:
         body.append(f"## {title}\n\n```\n{text}\n```\n")
     (out / "daily.md").write_text("\n".join(body), encoding="utf-8")
@@ -129,6 +142,8 @@ def main():
             if active(s):
                 failures += [x if x == s.NAME else f"{s.NAME}:{x}"
                              for x in (s.fetch(conn) or [])]
+        if args.command == "daily":
+            _write_fetch_status(list(failures))
     if args.command == "backfill":
         for s in SOURCES.values():
             if active(s) and hasattr(s, "backfill"):
