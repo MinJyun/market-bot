@@ -161,6 +161,16 @@ def _foreign_pnl(conn, who="foreign"):
             "WHERE settle > 0 ORDER BY data_date"):
         mons.setdefault(dd, {})[m] = (oi or 0, st)
         expiry[m] = dd                         # 最後出現日 = 到期日
+    if not mons:
+        return None
+    import calendar
+    last_dd = max(mons)
+    for m, dd in expiry.items():               # 最新一天還在的月份尚未到期 → 第三個週三
+        if dd == last_dd:
+            y, mo = int(m[:4]), int(m[4:])
+            weds = [d for d in range(1, calendar.monthrange(y, mo)[1] + 1)
+                    if date(y, mo, d).weekday() == 2]
+            expiry[m] = date(y, mo, weds[2]).isoformat()
     inst = conn.execute(
         f"SELECT data_date, {who}_net, {who}_trade FROM futures_inst "
         "WHERE contract='台指期' ORDER BY data_date").fetchall()
@@ -174,11 +184,14 @@ def _foreign_pnl(conn, who="foreign"):
     for i in range(1, len(inst)):
         dd, pos, trade = inst[i]
         pdd, ppos = inst[i - 1][0], inst[i - 1][1]
-        m = next((m for m in mons.get(dd, {}) if expiry[m] == dd), None)
-        if not m or trade is None or not ppos or pdd not in mons:
+        m = min(mons.get(dd, {}) or [""])      # 只看近月是否當天到期
+        if (not m or expiry[m] != dd or trade is None or not ppos
+                or pdd not in mons):
             continue
         pm = mons[pdd]
-        nxt = sorted(x for x in pm if x > m)[0]
+        nxt = min((x for x in pm if x > m), default=None)
+        if not nxt or m not in pm:
+            continue
         s_end = pm[nxt][0] / ((pm[m][0] + pm[nxt][0]) or 1)
         f_end = min(max(1 - (trade - (pos - ppos)) / ppos, 0.0), 1.0)
         if s_end > 0:
