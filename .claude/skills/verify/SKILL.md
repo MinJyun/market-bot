@@ -268,8 +268,10 @@ bad
 ```sh
 cd $R && git status --porcelain | diff $V/before.txt - && echo "PASS git 無變動"
 [ "$(stat -f %m data/notify_state.json)" = "$(cat $V/state.txt)" ] && echo "PASS 沒有推播"
-case $V in /private/tmp/mbverify.*) rm -rf "$V";; esac; ls /private/tmp | grep mbverify || echo "PASS 副本已清"
+echo "待刪副本：$V"
 ```
+
+最後**另外下一個指令**刪副本，貼上印出的完整路徑（例：`rm -r /private/tmp/mbverify.AbC123`），不要用變數或萬用字元刪檔。
 
 有變動時先看是不是排程或別的程式在這段時間寫的（查 `logs/daily.log`），不要直接還原。
 
