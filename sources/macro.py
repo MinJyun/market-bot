@@ -110,18 +110,16 @@ def fetch(conn):
         n = _fetch_fx(conn)
         print(f"[fetch] macro 匯率: {n} 個交易日")
     except Exception as e:
-        fails.append("fx")
-        print(f"[fetch] macro 匯率: 失敗 — {e}")
+        fails.append("匯率")
+        print(f"[fetch] macro/匯率: 失敗 — {e}")
     for symbol, ticker, name, *_ in YAHOO_SERIES:
         try:
             _fetch_yahoo(conn, symbol, ticker)
         except Exception as e:
-            fails.append(symbol)
-            print(f"[fetch] macro {name}: 失敗 — {e}")
-    if fails:
-        print(f"[fetch] macro: {len(YAHOO_SERIES) + 1 - len(fails)} 個序列成功,"
-              f"失敗:{','.join(fails)}")
-    return ["macro"] if len(fails) > len(YAHOO_SERIES) // 2 else []
+            fails.append(name)
+            print(f"[fetch] macro/{name}: 失敗 — {e}")
+    return store.fetch_result(NAME, fails, len(YAHOO_SERIES) + 1,
+                              down=len(fails) > len(YAHOO_SERIES) // 2)
 
 
 def _latest2(conn, symbol):

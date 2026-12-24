@@ -285,8 +285,8 @@ def fetch(conn):
                      d["sell10_all"], d["oi"], now))
         print(f"[fetch] futures_traders 大額: 資料日 {dd},{len(rows)} 契約")
     except Exception as e:
-        fails.append("futures_lt")
-        print(f"[fetch] futures_traders 大額: 失敗 — {e}")
+        fails.append("大額")
+        print(f"[fetch] futures_traders/大額: 失敗 — {e}")
     # 2) 三大法人
     try:
         html = taifex.get(INST_URL)
@@ -312,16 +312,16 @@ def fetch(conn):
                      tr.get("自營商", 0), now))
         print(f"[fetch] futures_traders 三大法人: 資料日 {dd},{len(inst)} 契約")
     except Exception as e:
-        fails.append("futures_inst")
-        print(f"[fetch] futures_traders 三大法人: 失敗 — {e}")
+        fails.append("三大法人")
+        print(f"[fetch] futures_traders/三大法人: 失敗 — {e}")
     # 3) 台指期近月結算價(順帶回補近 10 日,自動補假日缺口)
     try:
         n = _fetch_prices(conn, date.today() - timedelta(days=10), date.today())
         print(f"[fetch] futures_traders 價格: {n} 個交易日")
     except Exception as e:
-        fails.append("fut_price")
-        print(f"[fetch] futures_traders 價格: 失敗 — {e}")
-    return ["futures_traders"] if len(fails) == 3 else []
+        fails.append("價格")
+        print(f"[fetch] futures_traders/價格: 失敗 — {e}")
+    return store.fetch_result(NAME, fails, 3)
 
 
 def backfill(conn, days, pace=3.0, max_blocked=6):
