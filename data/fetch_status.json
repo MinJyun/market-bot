@@ -1,14 +1,9 @@
 {
- "time": "2026-12-25T18:06:14",
- "failed": [
-  "active_etf:00407A",
-  "options_traders",
-  "pc_ratio",
-  "fut_night"
- ],
- "partial": [
-  "futures_traders/大額",
-  "futures_traders/三大法人",
-  "macro/匯率"
+ "time": "2026-12-25T21:37:45",
+ "failed": [],
+ "partial": [],
+ "unavailable": [
+  "fut_night/期貨法人",
+  "fut_night/選擇權法人"
  ]
 }
