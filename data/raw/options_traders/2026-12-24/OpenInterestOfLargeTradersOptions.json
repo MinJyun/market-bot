@@ -1,0 +1,54 @@
+[
+{
+"Date": "2026-12-24",
+"Contract": "TXO",
+"ContractName": "臺指",
+"CallPut": "買權",
+"SettlementMonth": "999912",
+"TypeOfTraders": "0",
+"Top5Buy": "39732",
+"Top5Sell": "52035",
+"Top10Buy": "52242",
+"Top10Sell": "64280",
+"OIOfMarket": "96253"
+},
+{
+"Date": "2026-12-24",
+"Contract": "TXO",
+"ContractName": "臺指",
+"CallPut": "買權",
+"SettlementMonth": "999912",
+"TypeOfTraders": "1",
+"Top5Buy": "18610",
+"Top5Sell": "28212",
+"Top10Buy": "28100",
+"Top10Sell": "38639",
+"OIOfMarket": "96253"
+},
+{
+"Date": "2026-12-24",
+"Contract": "TXO",
+"ContractName": "臺指",
+"CallPut": "賣權",
+"SettlementMonth": "999912",
+"TypeOfTraders": "0",
+"Top5Buy": "24252",
+"Top5Sell": "24172",
+"Top10Buy": "32742",
+"Top10Sell": "28305",
+"OIOfMarket": "57700"
+},
+{
+"Date": "2026-12-24",
+"Contract": "TXO",
+"ContractName": "臺指",
+"CallPut": "賣權",
+"SettlementMonth": "999912",
+"TypeOfTraders": "1",
+"Top5Buy": "9754",
+"Top5Sell": "11685",
+"Top10Buy": "13562",
+"Top10Sell": "15121",
+"OIOfMarket": "57700"
+}
+]

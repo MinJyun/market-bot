@@ -1,0 +1,53 @@
+[
+{
+"Date": "2026-12-24",
+"ContractCode": "臺指選擇權",
+"Item": "自營商",
+"TradingVolume(Long)": "52851",
+"TradingValue(Long)(Thousands)": "725534",
+"TradingVolume(Short)": "49014",
+"TradingValue(Short)(Thousands)": "583583",
+"TradingVolume(Net)": "3837",
+"TradingValue(Net)(Thousands)": "141951",
+"OpenInterest(Long)": "45910",
+"ContractValueofOpenInterest(Long)(Thousands)": "1498708",
+"OpenInterest(Short)": "36542",
+"ContractValueofOpenInterest(Short)(Thousands)": "1093076",
+"OpenInterest(Net)": "9368",
+"ContractValueofOpenInterest(Net)(Thousands)": "405632"
+},
+{
+"Date": "2026-12-24",
+"ContractCode": "臺指選擇權",
+"Item": "投信",
+"TradingVolume(Long)": "615",
+"TradingValue(Long)(Thousands)": "23842",
+"TradingVolume(Short)": "2738",
+"TradingValue(Short)(Thousands)": "54842",
+"TradingVolume(Net)": "-2123",
+"TradingValue(Net)(Thousands)": "-31000",
+"OpenInterest(Long)": "215",
+"ContractValueofOpenInterest(Long)(Thousands)": "7742",
+"OpenInterest(Short)": "25824",
+"ContractValueofOpenInterest(Short)(Thousands)": "1370122",
+"OpenInterest(Net)": "-25609",
+"ContractValueofOpenInterest(Net)(Thousands)": "-1362380"
+},
+{
+"Date": "2026-12-24",
+"ContractCode": "臺指選擇權",
+"Item": "外資及陸資",
+"TradingVolume(Long)": "91691",
+"TradingValue(Long)(Thousands)": "1143440",
+"TradingVolume(Short)": "91943",
+"TradingValue(Short)(Thousands)": "1191618",
+"TradingVolume(Net)": "-252",
+"TradingValue(Net)(Thousands)": "-48178",
+"OpenInterest(Long)": "52952",
+"ContractValueofOpenInterest(Long)(Thousands)": "1683495",
+"OpenInterest(Short)": "39449",
+"ContractValueofOpenInterest(Short)(Thousands)": "1009386",
+"OpenInterest(Net)": "13503",
+"ContractValueofOpenInterest(Net)(Thousands)": "674109"
+}
+]

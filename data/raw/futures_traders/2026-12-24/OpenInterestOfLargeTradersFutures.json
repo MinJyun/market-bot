@@ -1,0 +1,74 @@
+[
+{
+"Date": "2026-12-24",
+"Contract": "TE",
+"ContractName": "電子期貨",
+"SettlementMonth": "999912",
+"TypeOfTraders": "0",
+"Top5Buy": "189",
+"Top5Sell": "170",
+"Top10Buy": "221",
+"Top10Sell": "239",
+"OIOfMarket": "279"
+},
+{
+"Date": "2026-12-24",
+"Contract": "TE",
+"ContractName": "電子期貨",
+"SettlementMonth": "999912",
+"TypeOfTraders": "1",
+"Top5Buy": "114",
+"Top5Sell": "170",
+"Top10Buy": "133",
+"Top10Sell": "228",
+"OIOfMarket": "279"
+},
+{
+"Date": "2026-12-24",
+"Contract": "TF",
+"ContractName": "金融期貨",
+"SettlementMonth": "999912",
+"TypeOfTraders": "0",
+"Top5Buy": "125",
+"Top5Sell": "189",
+"Top10Buy": "182",
+"Top10Sell": "272",
+"OIOfMarket": "329"
+},
+{
+"Date": "2026-12-24",
+"Contract": "TF",
+"ContractName": "金融期貨",
+"SettlementMonth": "999912",
+"TypeOfTraders": "1",
+"Top5Buy": "44",
+"Top5Sell": "64",
+"Top10Buy": "81",
+"Top10Sell": "105",
+"OIOfMarket": "329"
+},
+{
+"Date": "2026-12-24",
+"Contract": "TX",
+"ContractName": "臺股期貨(TX+MTX/4)",
+"SettlementMonth": "999912",
+"TypeOfTraders": "0",
+"Top5Buy": "91856",
+"Top5Sell": "63348",
+"Top10Buy": "101991",
+"Top10Sell": "87648",
+"OIOfMarket": "128715"
+},
+{
+"Date": "2026-12-24",
+"Contract": "TX",
+"ContractName": "臺股期貨(TX+MTX/4)",
+"SettlementMonth": "999912",
+"TypeOfTraders": "1",
+"Top5Buy": "91856",
+"Top5Sell": "63348",
+"Top10Buy": "100116",
+"Top10Sell": "87648",
+"OIOfMarket": "128715"
+}
+]
