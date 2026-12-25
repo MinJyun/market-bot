@@ -1,5 +1,13 @@
 {
- "time": "2026-12-24T21:36:56",
- "failed": [],
- "partial": []
+ "time": "2026-12-25T08:43:40",
+ "failed": [
+  "options_traders",
+  "pc_ratio",
+  "fut_night"
+ ],
+ "partial": [
+  "futures_traders/大額",
+  "futures_traders/三大法人",
+  "macro/匯率"
+ ]
 }
