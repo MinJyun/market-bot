@@ -3,8 +3,7 @@
 台股籌碼的國際對照基準:外資動向與匯率、美元指數連動;費半/S&P500 是
 台股(尤其電子)的隔夜引導;VIX 看風險情緒;油金債看資金流與通膨預期。
 
-- 美元/台幣、美元/日圓:期交所「每日外幣參考匯率」(同 pc_ratio,預設頁
-  含近兩個月歷史,curl_cffi)。
+- 美元/台幣、美元/日圓:期交所開放資料「每日外幣參考匯率」(近兩個月)。
 - 其餘:Yahoo Finance chart API(免金鑰),每次抓近一個月日線順帶回補。
   美股相關數值為台北時間清晨的美國收盤(或最新盤中),與台股資料日相差
   一天屬正常。
@@ -13,14 +12,13 @@ fetch 即回補,不需 backfill。取代早期只有美元/台幣的 fx 來源(f
 對外契約:NAME / fetch(conn) / build_message(conn)。
 """
 import json
-import re
 
 import requests
 
 from core import store, taifex
 
 NAME = "macro"
-FX_URL = "https://www.taifex.com.tw/cht/3/dailyFXRate"
+FX_API = "DailyForeignExchangeRates"
 YAHOO = "https://query1.finance.yahoo.com/v8/finance/chart/{}"
 UA = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
                     "AppleWebKit/537.36"}
@@ -67,23 +65,16 @@ def init(conn):
 
 
 def _fetch_fx(conn):
-    """期交所匯率頁:美元/台幣(第2欄)、美元/日幣(第5欄)。"""
-    html = taifex.get(FX_URL)
-    rows = []
-    for tr in re.findall(r"<tr[^>]*>(.*?)</tr>", html, re.S):
-        cs = [re.sub(r"<[^>]+>|\s", "", c)
-              for c in re.split(r"(?i)<td[^>]*>", tr)[1:]]
-        if len(cs) >= 5 and re.match(r"^\d{4}/\d{2}/\d{2}$", cs[0]):
-            dd = cs[0].replace("/", "-")
-            rows.append((dd, "USDTWD", float(cs[1])))
-            rows.append((dd, "USDJPY", float(cs[4])))
-    if not rows:
-        raise RuntimeError("匯率頁解析失敗,期交所可能改版")
+    """期交所每日外幣參考匯率:美元/台幣、美元/日圓。回傳 (天數, 最新日)。"""
+    raw = taifex.openapi(FX_API)
+    rows = [(x["Date"], symbol, v) for x in raw
+            for symbol, col in (("USDTWD", "USD/NTD"), ("USDJPY", "USD/JPY"))
+            if (v := taifex.num(x[col])) is not None]
     with conn:
         conn.executemany("INSERT OR REPLACE INTO macro VALUES (?,?,?)", rows)
     latest = max(dd for dd, _, _ in rows)
-    store.save_raw(NAME, latest, "dailyFXRate", "html", html.encode("utf-8"))
-    return len(rows) // 2
+    store.save_raw(NAME, latest, FX_API, "json", taifex.to_json(raw))
+    return len(rows) // 2, latest
 
 
 def _fetch_yahoo(conn, symbol, ticker):
@@ -107,8 +98,9 @@ def _fetch_yahoo(conn, symbol, ticker):
 def fetch(conn):
     fails = []
     try:
-        n = _fetch_fx(conn)
-        print(f"[fetch] macro 匯率: {n} 個交易日")
+        n, dd = _fetch_fx(conn)
+        print(f"[fetch] macro 匯率: {n} 個交易日(最新 {dd})")
+        taifex.check_fresh(conn, dd)
     except Exception as e:
         fails.append("匯率")
         print(f"[fetch] macro/匯率: 失敗 — {e}")

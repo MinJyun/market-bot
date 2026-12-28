@@ -36,10 +36,14 @@ def init(conn):
 
 def _is_closed(name, note):
     """證交所表中該列是否為休市日。有交易的列會明說「交易」。"""
+    # 名稱先判:「農曆春節前最後交易日」的說明可能附帶「2月2日及2月3日市場
+    # 無交易」,只看全文會把當天也誤判成休市(2027-02-01 即如此)
+    if "最後交易日" in name or "開始交易日" in name:
+        return False
     text = f"{name}{note}"
     if "無交易" in text or "放假" in text or "休市" in text:
         return True
-    if "交易" in text:        # 「…最後交易日」「…開始交易日」
+    if "交易" in text:
         return False
     return True               # 其餘(如颱風停市公告)保守視為休市
 

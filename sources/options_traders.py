@@ -9,30 +9,42 @@
      買方、賣方部位。Call/Put 方向意義相反(買 Call 偏多、買 Put 偏空/避險),
      故不併成單一淨部位,分別呈現大戶在兩邊的買賣口數。
 
-資料皆來自期交所,curl_cffi 破 bot 防護。
+日常抓取先走期交所開放資料(core/taifex.openapi),每天早上更新一次、只有前一
+交易日;當天的三大法人由 FinMind 補(core/finmind.py),隔天早上再以官方覆寫。
+大額交易人當天的要 FinMind 付費等級,沒有權限時就是前一交易日。
 對外契約:NAME / fetch(conn) / backfill(conn, days) / build_message(conn)。
 
 backfill 只涵蓋三大法人(未平倉與買賣權分計):optContractsDateExcel 與
-callsAndPutsDateExcel 帶 queryDate 可查歷史,實測 2026-06-10 解析正常。
+callsAndPutsDateExcel 帶 queryDate 可查歷史,實測 2026-06-10 解析正常;
+2026-12-25 起網頁拒絕程式存取,遇到就停下。
 **大額交易人(十大交易人)不可回補** —— largeTraderOptQry 帶 queryDate 會把
 頁面日期換掉但內容是「查無資料」,期交所該表只給最新一日;歷史只能每日累積。
 """
 import time
 from datetime import date, timedelta
 
-from core import store, taifex
+from core import finmind, store, taifex
 
 NAME = "options_traders"
-LT_URL = "https://www.taifex.com.tw/cht/3/largeTraderOptQry"      # 大額交易人
-INST_URL = "https://www.taifex.com.tw/cht/3/optContractsDateExcel"  # 三大法人
-CP_URL = "https://www.taifex.com.tw/cht/3/callsAndPutsDateExcel"  # 買賣權分計
+LT_API = "OpenInterestOfLargeTradersOptions"                      # 大額交易人
+INST_API = ("MarketDataOfMajorInstitutionalTraders"
+            "DetailsOfOptionsContractsBytheDate")                 # 三大法人
+CP_API = ("MarketDataOfMajorInstitutionalTraders"
+          "DetailsOfCallsAndPutsBytheDate")                       # 買賣權分計
+# 以下網頁版只剩 backfill 用
+INST_URL = "https://www.taifex.com.tw/cht/3/optContractsDateExcel"
+CP_URL = "https://www.taifex.com.tw/cht/3/callsAndPutsDateExcel"
 
-# name_a 格子純文字(去空白)→ 顯示名
+# 大額交易人的 CallPut 欄 → 顯示名
 CONTRACTS = {
-    "臺指買權": "臺指Call",
-    "臺指賣權": "臺指Put",
+    "買權": "臺指Call",
+    "賣權": "臺指Put",
 }
-INST_CONTRACT = "臺指選擇權"  # 三大法人頁的商品名稱,不分 Call/Put
+INST_CONTRACT = "臺指選擇權"  # 三大法人的商品名稱,不分 Call/Put
+LT_COLS = ("contract,data_date,buy5,buy10,sell5,sell10,"
+           "buy5_all,buy10_all,sell5_all,sell10_all,oi,fetched_at")
+NET_COLS = ("data_date,foreign_net,trust_net,dealer_net,"
+            "foreign_trade,trust_trade,dealer_trade,fetched_at")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS options_lt (
@@ -78,74 +90,78 @@ def fetch(conn):
     fails = []
     # 1) 大額交易人
     try:
-        html = taifex.get(LT_URL)
-        dd = taifex.page_date(html)
-        rows = {disp: d for name, disp in CONTRACTS.items()
-                if (d := taifex.parse_large_trader(html, name))}
-        if not dd or not rows:
-            raise RuntimeError("大額交易人頁解析失敗")
-        store.save_raw(NAME, dd, "largeTraderOpt", "html", html.encode("utf-8"))
-        now = store.now()
-        with conn:
-            for disp, d in rows.items():
-                conn.execute(
-                    "INSERT OR REPLACE INTO options_lt VALUES "
-                    "(?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (disp, dd, d["buy5"], d["buy10"], d["sell5"], d["sell10"],
-                     d["buy5_all"], d["buy10_all"], d["sell5_all"],
-                     d["sell10_all"], d["oi"], now))
-        print(f"[fetch] options_traders 大額: 資料日 {dd},{len(rows)} 契約")
+        dd, lt, raw = taifex.large_traders(LT_API, lambda x: (
+            CONTRACTS.get(x["CallPut"]) if x["Contract"].strip() == "TXO" else None))
+        if len(lt) != 2:
+            raise RuntimeError(f"大額交易人契約不齊:只有 {'、'.join(lt)}")
+        store.save_raw(NAME, dd, LT_API, "json", taifex.to_json(raw))
+        store.replace_official(conn, "options_lt", LT_COLS, [
+            (disp, dd, d["buy5"], d["buy10"], d["sell5"], d["sell10"],
+             d["buy5_all"], d["buy10_all"], d["sell5_all"],
+             d["sell10_all"], d["oi"], store.now()) for disp, d in lt.items()])
+        print(f"[fetch] options_traders 大額: 資料日 {dd},{len(lt)} 契約")
+        taifex.check_fresh(conn, dd)
     except Exception as e:
         fails.append("大額")
         print(f"[fetch] options_traders/大額: 失敗 — {e}")
     # 2) 三大法人
     try:
-        html = taifex.get(INST_URL)
-        dd = taifex.inst_date(html)
-        inst = taifex.parse_inst(html).get(INST_CONTRACT) or {}
-        tr = taifex.parse_inst(html, 4).get(INST_CONTRACT) or {}  # 全日交易淨額
-        if not dd or not inst:
-            raise RuntimeError("三大法人頁解析失敗")
-        store.save_raw(NAME, dd, "optContracts", "html", html.encode("utf-8"))
-        with conn:
-            conn.execute(
-                "INSERT OR REPLACE INTO options_inst "
-                "(contract,data_date,foreign_net,trust_net,dealer_net,"
-                "foreign_trade,trust_trade,dealer_trade,fetched_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?)",
-                (INST_CONTRACT, dd, inst.get("外資", 0), inst.get("投信", 0),
-                 inst.get("自營商", 0), tr.get("外資", 0), tr.get("投信", 0),
-                 tr.get("自營商", 0), store.now()))
+        dd, raw = taifex.openapi_latest(
+            INST_API, lambda x: x["ContractCode"] == INST_CONTRACT)
+        row = (INST_CONTRACT, dd, *taifex.inst_net(raw, "OpenInterest(Net)"),
+               *taifex.inst_net(raw, "TradingVolume(Net)"), store.now())  # 後者為全日
+        store.save_raw(NAME, dd, "optContracts", "json", taifex.to_json(raw))
+        store.replace_official(conn, "options_inst", "contract," + NET_COLS, [row])
         print(f"[fetch] options_traders 三大法人: 資料日 {dd}")
+        taifex.check_fresh(conn, dd)
     except Exception as e:
         fails.append("三大法人")
         print(f"[fetch] options_traders/三大法人: 失敗 — {e}")
     # 3) 三大法人買賣權分計
     try:
-        html = taifex.get(CP_URL)
-        dd = taifex.inst_date(html)
-        cp = taifex.parse_inst_cp(html).get(INST_CONTRACT) or {}
-        cpt = taifex.parse_inst_cp(html, 4).get(INST_CONTRACT) or {}  # 全日交易淨
-        if not dd or not cp:
-            raise RuntimeError("買賣權分計頁解析失敗")
-        store.save_raw(NAME, dd, "callsAndPuts", "html", html.encode("utf-8"))
-        now = store.now()
-        with conn:
-            for side, who in cp.items():
-                t = cpt.get(side, {})
-                conn.execute(
-                    "INSERT OR REPLACE INTO options_inst_cp "
-                    "(cp,data_date,foreign_net,trust_net,dealer_net,"
-                    "foreign_trade,trust_trade,dealer_trade,fetched_at) "
-                    "VALUES (?,?,?,?,?,?,?,?,?)",
-                    (side, dd, who.get("外資", 0), who.get("投信", 0),
-                     who.get("自營商", 0), t.get("外資", 0), t.get("投信", 0),
-                     t.get("自營商", 0), now))
+        dd, raw = taifex.openapi_latest(
+            CP_API, lambda x: x["ContractCode"] == INST_CONTRACT)
+        rows = []
+        for side, code in (("買權", "CALL"), ("賣權", "PUT")):
+            mine = [x for x in raw if x["CallPut"] == code]
+            rows.append((side, dd, *taifex.inst_net(mine, "OpenInterest(Net)"),
+                         *taifex.inst_net(mine, "TradingVolume(Net)"), store.now()))
+        store.save_raw(NAME, dd, "callsAndPuts", "json", taifex.to_json(raw))
+        store.replace_official(conn, "options_inst_cp", "cp," + NET_COLS, rows)
         print(f"[fetch] options_traders 買賣權分計: 資料日 {dd}")
+        taifex.check_fresh(conn, dd)
     except Exception as e:
         fails.append("買賣權分計")
         print(f"[fetch] options_traders/買賣權分計: 失敗 — {e}")
-    return store.fetch_result(NAME, fails, 3)
+    # 4) 官方還沒有的當日資料由 FinMind 補
+    want = finmind.day_target(conn)
+
+    def fill_lt(dd):
+        rows = finmind.get("TaiwanOptionOpenInterestLargeTraders", "TXO", dd, dd)
+        store.replace_official(conn, "options_lt", LT_COLS, [
+            (disp, dd, *finmind.large_traders(
+                [x for x in rows if x["put_call"].lower() == code], dd), store.now())
+            for code, disp in (("call", "臺指Call"), ("put", "臺指Put"))])
+
+    def cp(dd):
+        return finmind.inst_net(
+            finmind.get("TaiwanOptionInstitutionalInvestors", "TXO", dd, dd),
+            dd, finmind.CALL_PUT, finmind.DAY)
+
+    def fill_inst(dd):       # 不分買賣權 = 買權淨 − 賣權淨(2026-09~12 共 78 天與官方全部一致)
+        both = cp(dd)
+        store.replace_official(conn, "options_inst", "contract," + NET_COLS, [
+            (INST_CONTRACT, dd, *(c - p for c, p in zip(both["買權"], both["賣權"])),
+             store.now())])
+
+    def fill_cp(dd):
+        store.replace_official(conn, "options_inst_cp", "cp," + NET_COLS, [
+            (side, dd, *v, store.now()) for side, v in cp(dd).items()])
+
+    return finmind.fill_all(conn, NAME, fails, want, {
+        "大額": ("options_lt", fill_lt),
+        "三大法人": ("options_inst", fill_inst),
+        "買賣權分計": ("options_inst_cp", fill_cp)})
 
 
 def backfill(conn, days):
@@ -180,6 +196,9 @@ def backfill(conn, days):
                          inst.get("投信", 0), inst.get("自營商", 0),
                          tr.get("外資", 0), tr.get("投信", 0),
                          tr.get("自營商", 0), store.now()))
+        except taifex.Refused as e:
+            print(f"[backfill] options_traders: {e},中止")
+            return
         except Exception as e:
             print(f"[backfill] options_traders 三大法人 {d}: 失敗 — {e}")
         time.sleep(2)      # 期交所路徑級限流,見 taifex-rate-limit
@@ -204,6 +223,9 @@ def backfill(conn, days):
                          t.get("投信", 0), t.get("自營商", 0), now))
             if cp:
                 print(f"[backfill] options_traders {dd}:未平倉+買賣權分計")
+        except taifex.Refused as e:
+            print(f"[backfill] options_traders: {e},中止")
+            return
         except Exception as e:
             print(f"[backfill] options_traders 買賣權分計 {d}: 失敗 — {e}")
         time.sleep(2)
@@ -217,7 +239,7 @@ def build_message(conn):
         "SELECT DISTINCT data_date FROM options_inst ORDER BY data_date DESC LIMIT 2")]
     if not dates and not idates:
         return None, {}
-    curr = dates[0] if dates else idates[0]
+    curr = dates[0] if dates else None       # 大額交易人的資料日,可能比三大法人舊
     prev = dates[1] if len(dates) > 1 else None
     icurr = idates[0] if idates else None
     iprev = idates[1] if len(idates) > 1 else None
@@ -239,15 +261,19 @@ def build_message(conn):
         p = row(prev, contract)
         return f"（{cur - p[idx]:+,.0f}）" if p else ""
 
-    lines = [f"📊 臺指選擇權機構籌碼 {curr[5:].replace('-', '/')}"]
+    cpdd = conn.execute(
+        "SELECT MAX(data_date) FROM options_inst_cp").fetchone()[0]
+    head = max(filter(None, (curr, icurr)))
+    lines = [f"📊 臺指選擇權機構籌碼 {head[5:].replace('-', '/')}"]
+    if note := taifex.lag_note(conn, {"三大法人": icurr, "Call/Put 三大法人": cpdd,
+                                      "未平倉口數、前五大/前十大": curr}):
+        lines.append(note)
     ic = inst(icurr) if icurr else None
     if ic:
         ip = inst(iprev) if iprev else None
         fchg = f"（前日{ic[0] - ip[0]:+,.0f}）" if ip else ""
         lines.append(f"三大法人淨(不分買賣權):外資{ic[0]:+,.0f}{fchg} "
                      f"投信{ic[1]:+,.0f} 自營{ic[2]:+,.0f}")
-    cpdd = conn.execute(
-        "SELECT MAX(data_date) FROM options_inst_cp").fetchone()[0]
     if cpdd:
         cps = {r[0]: r[1:] for r in conn.execute(
             "SELECT cp, foreign_net, trust_net, dealer_net "
@@ -259,7 +285,7 @@ def build_message(conn):
                              f"自營{de:+,.0f}")
     lines.append("(所有契約·前五大/前十大特定法人)")
     for disp in CONTRACTS.values():
-        r = row(curr, disp)
+        r = row(curr, disp) if curr else None
         if not r:
             continue
         b5, b10, s5, s10, oi = r
@@ -267,4 +293,5 @@ def build_message(conn):
         lines.append(f"　前五大 買{b5:,.0f} 賣{s5:,.0f}")
         lines.append(f"　前十大 買{b10:,.0f}{chg(b10, disp, 1)} "
                      f"賣{s10:,.0f}{chg(s10, disp, 3)}")
-    return "\n".join(lines), {"date": curr, "inst": icurr, "cp": cpdd}
+    # 大額交易人的日期不列入,原因同 futures_traders
+    return "\n".join(lines), {"inst": icurr, "cp": cpdd}

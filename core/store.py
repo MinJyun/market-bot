@@ -22,6 +22,32 @@ def connect() -> sqlite3.Connection:
 PARTIAL = []
 
 
+# 官方沒有提供、FinMind 等級也不足的子項:["來源/子項", ...];不算失敗
+UNAVAILABLE = []
+
+
+def unavailable(source: str, items: list):
+    UNAVAILABLE.extend(f"{source}/{x}" for x in items)
+    print(f"[fetch] {source} {'、'.join(items)}: 官方沒有提供,FinMind 會員等級沒有權限,略過")
+
+
+def replace_official(conn, table: str, cols: str, rows: list, nkey: int = 2):
+    """官方資料入庫(覆寫);與庫內同一天的數字不同就寫進紀錄。cols 前 nkey 欄為主鍵。"""
+    names = cols.split(",")
+    for r in rows:
+        old = conn.execute(
+            f"SELECT {cols} FROM {table} WHERE "
+            + " AND ".join(f"{c}=?" for c in names[:nkey]), r[:nkey]).fetchone()
+        diff = [f"{c} {o}→{n}" for c, o, n in zip(names[nkey:], (old or ())[nkey:], r[nkey:])
+                if c != "fetched_at" and o is not None and o != n]
+        if diff:
+            print(f"[fetch] {table} {' '.join(r[:nkey])}: 庫內原有數字與官方不同,"
+                  f"以官方為準 — {'、'.join(diff)}")
+    with conn:
+        conn.executemany(f"INSERT OR REPLACE INTO {table} ({cols}) VALUES "
+                         f"({','.join('?' * len(names))})", rows)
+
+
 def fetch_result(source: str, fails: list, total: int, down: bool = None) -> list:
     """多子項來源的 fetch 回傳值:整個來源算失敗才回 [source](影響結束碼)。
 

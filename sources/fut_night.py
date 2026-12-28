@@ -4,27 +4,24 @@
 的日期——所以早上 8 點抓到的「今日盤後」列,就是剛結束的夜盤。漲跌基準為
 前一日結算價。夜盤反映歐美盤時段的台股預期,搭配國際總經在早上推播。
 
-三塊資料(皆 curl_cffi;夜盤法人只公布交易買賣淨額 flow、無未平倉,
-部位是日級口徑、在 futures_traders):
-- 行情:futDataDown CSV「盤後」列,近月(成交量最大月份)開高低收/量。
-- 期貨三大法人:futContractsDateAhExcel,台指/小台/微台交易淨額(口),
-  訊息另算「合併」= 台指 + 0.25×小台 + 0.05×微台(依契約規模折算)。
-- 選擇權三大法人:callsAndPutsDateAhExcel,臺指選擇權 Call/Put 交易淨額。
+2026-12-25 起改用期交所開放資料與 FinMind(原因見 core/taifex.py、core/finmind.py):
+- 行情:近月(成交量最大月份)開高低收/量。剛收盤的這一節由 FinMind
+  TaiwanFuturesDaily「after_market」列補(日期同樣歸屬次一交易日);官方開放資料
+  隔天早上 06:36 才有,到時覆寫。兩邊都沒有就標「無資料」,不拿前一晚的充數。
+- 夜盤三大法人(期貨、選擇權):官方開放資料沒有提供;FinMind 有,但要 Backer 以上。
+  等級不足時標「無資料」,升級後自動補上,不必改程式。**欄位依官方文件寫,尚未以
+  真實資料驗過**,升級後先跑 finmind_check.py 對 2026-12-24 的舊數字。
 
-fetch 順帶回補近幾日行情,不需 backfill。
 對外契約:NAME / fetch(conn) / build_message(conn)。
 """
-import csv
-import io
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
-from core import store, taifex
+from core import finmind, store, taifex
 
 NAME = "fut_night"
-URL = "https://www.taifex.com.tw/cht/3/futDataDown"
-INST_URL = "https://www.taifex.com.tw/cht/3/futContractsDateAhExcel"
-OPT_URL = "https://www.taifex.com.tw/cht/3/callsAndPutsDateAhExcel"
-OPT_CONTRACT = "臺指選擇權"
+API = "DailyMarketReportFut"
+NO_QUOTE = "無資料(期交所隔天早上才公布)"
+NO_INST = "無資料(期交所開放資料沒有提供)"
 
 # 期交所契約名 → (顯示名, 合併權重:相對台指的契約規模)
 CONTRACTS = {
@@ -32,6 +29,8 @@ CONTRACTS = {
     "小型臺指期貨": ("小台", 0.25),
     "微型臺指期貨": ("微台", 0.05),
 }
+
+NET_COLS = "foreign_net,trust_net,dealer_net"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS fut_night (
@@ -67,92 +66,86 @@ def init(conn):
     conn.executescript(SCHEMA)
 
 
+def _save_quotes(conn, dd, rows):
+    """rows: [(月份或價差單, 開, 高, 低, 收, 漲跌, 漲跌%, 量)] 夜盤 → 入庫。"""
+    best, months = None, []     # months:各月份與價差單,結算週顯示次月用
+    for mon, op, hi, lo, cl, ch, pct, vol in rows:
+        if cl is None or not mon.replace("/", "").isdigit():   # 無成交
+            continue
+        months.append((dd, mon, cl, ch if mon.isdigit() else None, vol))
+        if (mon.isdigit() and None not in (op, hi, lo, ch, pct)
+                and (best is None or vol > best[-1])):
+            best = (dd, mon, op, hi, lo, cl, ch, pct, vol)
+    if not best:
+        raise RuntimeError("查無夜盤行情")
+    store.replace_official(
+        conn, "fut_night", "data_date,month,open,high,low,close,chg,chg_pct,volume", [best], 1)
+    store.replace_official(conn, "fut_night_month", "data_date,month,close,chg,volume", months)
+
+
+def _finmind_quotes(conn, dd):
+    rows = [x for x in finmind.futures_daily(conn) if x["date"] == dd
+            and x["trading_session"] == "after_market" and x["volume"]]
+    if not rows:
+        raise finmind.NotYet("尚未公布")
+    _save_quotes(conn, dd, [
+        (x["contract_date"], *(float(x[k]) for k in (
+            "open", "max", "min", "close", "spread", "spread_per", "volume"))) for x in rows])
+
+
+def _finmind_inst(conn, dd):
+    codes = {"TX": "台指", "MTX": "小台", "TMF": "微台"}
+    got = finmind.inst_net(
+        [x for c in codes for x in finmind.get(
+            "TaiwanFuturesInstitutionalInvestorsAfterHours", c, dd, dd)],
+        dd, codes, finmind.NIGHT)
+    store.replace_official(conn, "fut_night_inst", "data_date,contract," + NET_COLS,
+                           [(dd, name, *v) for name, v in got.items()])
+
+
+def _finmind_opt(conn, dd):
+    got = finmind.inst_net(
+        finmind.get("TaiwanOptionInstitutionalInvestorsAfterHours", "TXO", dd, dd),
+        dd, finmind.CALL_PUT, finmind.NIGHT)
+    store.replace_official(conn, "fut_night_opt", "data_date,cp," + NET_COLS,
+                           [(dd, side, *v) for side, v in got.items()])
+
+
 def fetch(conn):
     fails = []
-    # 1) 夜盤行情(近月開高低收/量)
     try:
-        # 週五晚的夜盤歸屬「次一交易日」(下週一),查詢範圍需延伸到未來
-        # 幾天,週六早上才抓得到剛收盤的那節
-        start = date.today() - timedelta(days=4)
-        raw = taifex.get_bytes(URL, data={
-            "down_type": "1", "commodity_id": "TX",
-            "queryStartDate": f"{start:%Y/%m/%d}",
-            "queryEndDate": f"{date.today() + timedelta(days=4):%Y/%m/%d}"})
-        text = raw.decode("big5", errors="replace")
-        best = {}  # dd -> (volume, row)
-        months = []  # 各月份與價差單,結算週顯示次月用
-        for row in csv.reader(io.StringIO(text)):
-            if len(row) < 18 or row[1].strip() != "TX" or row[17].strip() != "盤後":
-                continue
-            mon = row[2].strip()
-            if mon.replace("/", "").isdigit():
-                try:
-                    c, v = float(row[6]), float(row[9])
-                    ch = float(row[7]) if mon.isdigit() else None
-                    months.append((row[0].strip().replace("/", "-"), mon, c, ch, v))
-                except ValueError:
-                    pass
-            if not mon.isdigit():
-                continue
-            try:
-                vals = [float(str(x).replace(",", "").replace("%", ""))
-                        for x in (row[3], row[4], row[5], row[6],
-                                  row[7], row[8], row[9])]
-            except ValueError:      # 無成交(欄位為 '-')
-                continue
-            dd = row[0].strip().replace("/", "-")
-            if dd not in best or vals[6] > best[dd][0]:
-                best[dd] = (vals[6], (dd, row[2].strip(), *vals))
-        if not best:
-            raise RuntimeError("查無夜盤行情")
-        with conn:
-            conn.executemany(
-                "INSERT OR REPLACE INTO fut_night VALUES (?,?,?,?,?,?,?,?,?)",
-                [r for _, r in best.values()])
-            conn.executemany(
-                "INSERT OR REPLACE INTO fut_night_month VALUES (?,?,?,?,?)", months)
-        latest = max(best)
-        store.save_raw(NAME, latest, "futDataDown", "csv", raw)
-        print(f"[fetch] fut_night 行情: {len(best)} 日(最新 {latest})")
+        dd, raw = taifex.openapi_latest(API, lambda x: (
+            x["Contract"] == "TX" and x["TradingSession"] == "盤後"))
+        _save_quotes(conn, dd, [
+            (x["ContractMonth(Week)"], *(taifex.num(x[k]) for k in (
+                "Open", "High", "Low", "Last", "Change", "%", "Volume"))) for x in raw])
+        store.save_raw(NAME, dd, API, "json", taifex.to_json(raw))
+        print(f"[fetch] fut_night 行情: 資料日 {dd}")
+        taifex.check_fresh(conn, dd)
     except Exception as e:
         fails.append("行情")
         print(f"[fetch] fut_night/行情: 失敗 — {e}")
-    # 2) 期貨三大法人夜盤交易淨額(台指/小台/微台)
-    try:
-        html = taifex.get(INST_URL)
-        dd = taifex.inst_date(html)
-        flow = taifex.parse_inst_flow(html)
-        rows = [(dd, disp, w.get("外資", 0), w.get("投信", 0), w.get("自營商", 0))
-                for name, (disp, _) in CONTRACTS.items()
-                if (w := flow.get(name))]
-        if not dd or not rows:
-            raise RuntimeError("期貨夜盤三大法人頁解析失敗")
-        store.save_raw(NAME, dd, "futContractsAh", "html", html.encode("utf-8"))
-        with conn:
-            conn.executemany(
-                "INSERT OR REPLACE INTO fut_night_inst VALUES (?,?,?,?,?)", rows)
-        print(f"[fetch] fut_night 期貨法人: 資料日 {dd},{len(rows)} 契約")
-    except Exception as e:
-        fails.append("期貨法人")
-        print(f"[fetch] fut_night/期貨法人: 失敗 — {e}")
-    # 3) 選擇權三大法人夜盤交易淨額(Call/Put)
-    try:
-        html = taifex.get(OPT_URL)
-        dd = taifex.inst_date(html)
-        cp = taifex.parse_inst_flow_cp(html).get(OPT_CONTRACT) or {}
-        if not dd or not cp:
-            raise RuntimeError("選擇權夜盤三大法人頁解析失敗")
-        store.save_raw(NAME, dd, "callsAndPutsAh", "html", html.encode("utf-8"))
-        with conn:
-            conn.executemany(
-                "INSERT OR REPLACE INTO fut_night_opt VALUES (?,?,?,?,?)",
-                [(dd, side, w.get("外資", 0), w.get("投信", 0),
-                  w.get("自營商", 0)) for side, w in cp.items()])
-        print(f"[fetch] fut_night 選擇權法人: 資料日 {dd}")
-    except Exception as e:
-        fails.append("選擇權法人")
-        print(f"[fetch] fut_night/選擇權法人: 失敗 — {e}")
-    return store.fetch_result(NAME, fails, 3)
+    if datetime.now().hour < 5:      # 這一節還在交易,FinMind 給的會是半節
+        return store.fetch_result(NAME, fails, 1)
+    want = expected_date(conn, date.today())
+    got = {item: finmind.fill(conn, NAME, item, table, want, lambda dd: load(conn, dd))
+           for item, table, load in (("行情", "fut_night", _finmind_quotes),
+                                     ("期貨法人", "fut_night_inst", _finmind_inst),
+                                     ("選擇權法人", "fut_night_opt", _finmind_opt))}
+    if denied := [i for i in got if got[i] == "denied"]:
+        store.unavailable(NAME, denied)
+    return store.fetch_result(
+        NAME, [i for i in got if i in fails or got[i] == "fail"], len(got),
+        down="行情" in fails and got["行情"] != "ok")
+
+
+def expected_date(conn, today):
+    """早報該報的那節夜盤歸屬哪個交易日:今天,今天休市(週六)則為下一個交易日。"""
+    from core import tw_calendar as cal
+    d = today
+    while not cal.is_trading_day(conn, d):
+        d += timedelta(days=1)
+    return d.isoformat()
 
 
 def roll_detail(conn, dd, main):
@@ -192,8 +185,11 @@ def build_message(conn):
     row = conn.execute(
         "SELECT data_date, close, chg, chg_pct, high, low, volume, month "
         "FROM fut_night ORDER BY data_date DESC LIMIT 1").fetchone()
-    if not row:
-        return None, {}
+    exp = expected_date(conn, date.today())
+    if not row or row[0] < exp:      # 剛收盤的那節還沒公布,不拿前一晚的充數
+        return (f"🌙 台指期夜盤 {exp[5:].replace('-', '/')}(凌晨5點收盤)\n"
+                f"行情:{NO_QUOTE}\n三大法人:{NO_INST}"), {
+                    "date": exp, "quote": 0, "inst": 0, "opt": 0}   # 行情晚到時簽章會變,8:40 補發
     dd, close, chg, pct, high, low, vol, mon = row
     lines = [
         f"🌙 台指期夜盤 {dd[5:].replace('-', '/')}(凌晨5點收盤)",
@@ -233,4 +229,6 @@ def build_message(conn):
         for side, label in (("買權", "Call"), ("賣權", "Put")):
             if side in opt:
                 lines.append(f"　{label} {who_fmt(*opt[side])}")
+    if not inst and not opt:
+        lines.append(f"三大法人:{NO_INST}")
     return "\n".join(lines), {"date": dd, "inst": len(inst), "opt": len(opt)}
