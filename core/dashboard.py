@@ -11,12 +11,15 @@ import subprocess
 from datetime import date
 from pathlib import Path
 
-from core import store
+from core import store, taifex, taifex_web, telegram
 
 CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 RAW_URL = ("https://raw.githubusercontent.com/MinJyun/market-bot/main/"
            "reports/{dd}/{name}")
 WIDTH = 1020
+# 傳主人 Telegram 的圖含期交所網頁讀到的夜盤數字,不可公開:不放會被 daily.sh 加進
+# GitHub 的 reports/、data/(exports/ 已在 .gitignore)
+PRIVATE = Path(__file__).parent.parent / "exports" / "telegram"
 
 CSS = """
 * { margin:0; padding:0; box-sizing:border-box;
@@ -228,25 +231,70 @@ def _trow(label, val, chg, mark=""):
             f'<td class="num">{c}</td></tr>')
 
 
-def _trade_table(full, night, title="今日交易(口)"):
-    """三大法人今日交易淨額拆日盤/夜盤:日盤=全日−夜盤,凸顯日盤方向。
-    full=(外資,投信,自營)全日交易淨;night 同結構的夜盤,無夜盤資料則傳 None。"""
+def _lag_badge(conn, parts):
+    """標題旁的醒目註記,點名資料日比較舊的區塊;都是最新的為空字串。"""
+    note = taifex.lag_note(conn, parts)
+    return f'<span style="font-size:13.5px;color:#ffd166;margin-left:8px">{note}</span>' if note else ""
+
+
+def _trade_title(conn, dd, tail=""):
+    """「今日交易」只在資料日就是最新交易日時用,否則寫明日期。"""
+    day = dd[5:].replace("-", "/") if taifex.is_lagging(conn, dd) else "今日"
+    return f"{day}交易{tail}(口)"
+
+
+def _trade_table(full, night, title, note=None):
+    """三大法人單日交易淨額拆日盤/夜盤:日盤=全日−夜盤,凸顯日盤方向。
+    full=(外資,投信,自營)全日交易淨;night 同結構的夜盤,無夜盤資料則傳 None。
+    note 給定時取代表下的說明(傳主人的圖用)。"""
     rows = []
     for i, who in ((0, "外資"), (1, "投信"), (2, "自營")):
-        fd = full[i] or 0
-        if night is not None:
-            ni = night[i] or 0
-            rows.append(f'<tr><td>{who}</td><td class="num">{_sgn(fd - ni)}</td>'
-                        f'<td class="num">{_sgn(ni)}</td>'
-                        f'<td class="num">{_sgn(fd)}</td></tr>')
-        else:
-            rows.append(f'<tr><td>{who}</td>'
-                        f'<td class="num flat">—</td><td class="num flat">—</td>'
-                        f'<td class="num">{_sgn(fd)}</td></tr>')
+        fd, ni = full[i], night[i] if night is not None else None
+        day = fd - ni if fd is not None and ni is not None else None    # 缺一個就不硬算
+        rows.append(f'<tr><td>{who}</td>' + "".join(
+            '<td class="num flat">—</td>' if v is None else f'<td class="num">{_sgn(v)}</td>'
+            for v in (day, ni, fd)) + '</tr>')
     return (f'<div class="colhd" style="margin-top:8px">{title}</div>'
             '<table><tr><th>身份</th><th class="num">日盤</th>'
             '<th class="num">夜盤</th><th class="num">全日</th></tr>'
-            + "".join(rows) + '</table>')
+            + "".join(rows) + '</table>'
+            + (f'<div class="subnote muted">{note}</div>' if note else
+               "" if note == "" or night is not None else
+               '<div class="subnote muted">官方沒有提供夜盤法人,無法拆日盤/夜盤</div>'))
+
+
+def night_inst(conn, dd, table="fut_night_inst", key="contract"):
+    """dd 這天的夜盤三大法人 {契約: (外資, 投信, 自營)}:本機讀到的優先,再看正式資料表。"""
+    got = {k: (v["foreign_net"], v["trust_net"], v["dealer_net"])
+           for k, v in taifex_web.local(conn, table, dd).items()}
+    return got or {r[0]: r[1:] for r in conn.execute(
+        f"SELECT {key}, foreign_net, trust_net, dealer_net FROM {table} "
+        "WHERE data_date=?", (dd,))}
+
+
+def _night_opt(conn, dd):
+    """選擇權夜盤三大法人 → ({買權/賣權: (外資, 投信, 自營)}, 沒有資料時的原因)。"""
+    got = night_inst(conn, dd, "fut_night_opt", "cp")
+    return got, "" if got else taifex_web.why_missing(conn, "callsAndPutsDateAh")
+
+
+def _split_note(why):
+    """傳主人的圖:日盤/夜盤表下的說明。why 為夜盤沒有資料的原因,有資料則為空。"""
+    return f"夜盤留白:{why}" if why else "日盤 = 全日 − 夜盤(相減算出,非官方公布)"
+
+
+def _small_trades(conn, dd, night):
+    """小台、微台的全日/夜盤/日盤(只放傳主人的圖)。全日沒讀到就只列夜盤,不算日盤。"""
+    full = taifex_web.local(conn, "futures_inst_small", dd)
+    out = []
+    for name in ("小台", "微台"):
+        f = full.get(name)
+        if f or name in night:
+            out.append(_trade_table(
+                (f["foreign_trade"], f["trust_trade"], f["dealer_trade"]) if f else (None,) * 3,
+                night.get(name), name + _trade_title(conn, dd),
+                "" if f else "全日資料沒有讀到,不計算日盤"))
+    return "".join(out)
 
 
 def _roll_html(conn, dd):
@@ -277,8 +325,9 @@ def _roll_html(conn, dd):
         d = f'({_sgn(oi[mon] - prev[mon])})' if mon in prev else ""
         return f'{mon[4:]}月 <b>{oi[mon]:,.0f}</b>{d}'
     share = oi[nxt] / (oi[near] + oi[nxt]) * 100
-    html = (f'<div class="subnote">轉倉(全市場未平倉)｜結算 {expiry:%m/%d}'
-            f'{"(今日)" if left == 0 else f"(剩 {left} 天)"}<br>'
+    when = (f"({dd[5:].replace('-', '/')} 資料)" if taifex.is_lagging(conn, dd)
+            else "(今日)" if left == 0 else f"(剩 {left} 天)")
+    html = (f'<div class="subnote">轉倉(全市場未平倉)｜結算 {expiry:%m/%d}{when}<br>'
             f'{cell(near)} → {cell(nxt)}<span style="white-space:nowrap">｜佔 {share:.0f}%</span></div>')
     if left == 0 and pdd:
         cur = conn.execute("SELECT foreign_net, foreign_trade FROM futures_inst "
@@ -323,15 +372,23 @@ def _pnl_html(conn):
             '推估並以結算日實際留倉校正;進出場價一律用結算價。投信部位多屬 ETF,盈虧歸受益人。</div>')
 
 
-def _sec_futures(conn):
-    from sources.futures_traders import CONTRACTS
+def _sec_futures(conn, private=False):
+    """private:傳主人 Telegram 的版本,才可以帶出本機的夜盤數字。"""
+    from sources.futures_traders import CONTRACTS, foreign_summary
     dates = [r[0] for r in conn.execute(
         "SELECT DISTINCT data_date FROM futures_lt ORDER BY data_date DESC LIMIT 2")]
     idates = [r[0] for r in conn.execute(
         "SELECT DISTINCT data_date FROM futures_inst ORDER BY data_date DESC LIMIT 2")]
     if not dates and not idates:
         return ""
-    curr = dates[0] if dates else idates[0]
+    curr = max(d[0] for d in (dates, idates) if d)
+    # 大額交易人可能比三大法人舊:列名後附日期
+    old = (f'<span class="muted"> {dates[0][5:].replace("-", "/")}</span>'
+           if dates and dates[0] < curr else "")
+    pnl = foreign_summary(conn)
+    badge = _lag_badge(conn, {"三大法人": idates[0] if idates else None,
+                              "未平倉口數、前五大/前十大": dates[0] if dates else None,
+                              "預估損益": pnl and pnl["date"]})
     blocks = {}
     for disp in CONTRACTS.values():
         lt = conn.execute("SELECT buy5,buy10,sell5,sell10,oi FROM futures_lt "
@@ -367,8 +424,8 @@ def _sec_futures(conn):
             n5, n10 = b5 - s5, b10 - s10
             c5 = (n5 - (ltp[0] - ltp[2])) if ltp else None
             c10 = (n10 - (ltp[1] - ltp[3])) if ltp else None
-            rows.append(_trow("前五大", n5, c5))
-            rows.append(_trow("前十大", n10, c10))
+            rows.append(_trow("前五大" + old, n5, c5))
+            rows.append(_trow("前十大" + old, n10, c10))
             oi_txt = f'<span class="oi">未平倉 {oi:,.0f} 口</span>'
         table = ('<table><tr><th>身份</th><th class="num">淨部位(口)</th>'
                  '<th class="num">前日Δ</th></tr>' + "".join(rows) + '</table>')
@@ -387,7 +444,12 @@ def _sec_futures(conn):
                     "SELECT foreign_net,trust_net,dealer_net FROM fut_night_inst "
                     "WHERE contract='台指' AND data_date=?",
                     (idates[0],)).fetchone()
-                trade_html = _trade_table(ft, nt)
+                note = None
+                if private:
+                    nt = night_inst(conn, idates[0]).get("台指")
+                    note = _split_note("" if nt else taifex_web.why_missing(
+                        conn, "futContractsDateAh"))
+                trade_html = _trade_table(ft, nt, _trade_title(conn, idates[0]), note)
             if idates:
                 trade_html += _roll_html(conn, idates[0])
         blocks[disp] = (f'<div class="colhd">{disp}{oi_txt}</div>'
@@ -398,16 +460,19 @@ def _sec_futures(conn):
     small = [blocks[k] for k in ("電子期", "金融期") if k in blocks]
     if small:
         cols.append('<div class="col">' + '<div style="height:14px"></div>'.join(small) + '</div>')
-    if (pnl := _pnl_html(conn)):
+    pnl = _pnl_html(conn)
+    if private and idates:
+        pnl += _small_trades(conn, idates[0], night_inst(conn, idates[0]))
+    if pnl:
         cols.append(f'<div class="col">{pnl}</div>')
     return f"""
     <div class="card">
-      <div class="hd">📊 期貨機構籌碼<small>{curr[5:].replace('-', '/')}(未平倉多空淨額/口,+多 −空;前五/十大為特定法人淨)</small></div>
+      <div class="hd">📊 期貨機構籌碼<small>{curr[5:].replace('-', '/')}(未平倉多空淨額/口,+多 −空;前五/十大為特定法人淨)</small>{badge}</div>
       <div class="bd"><div class="cols">{''.join(cols)}</div></div>
     </div>"""
 
 
-def _sec_options(conn):
+def _sec_options(conn, private=False):
     idd = conn.execute("SELECT MAX(data_date) FROM options_inst").fetchone()[0]
     if not idd:
         return ""
@@ -424,6 +489,11 @@ def _sec_options(conn):
     dates = [r[0] for r in conn.execute(
         "SELECT DISTINCT data_date FROM options_lt ORDER BY data_date DESC LIMIT 2")]
 
+    curr = max(filter(None, (idd, cpdd, *dates[:1])))
+    old = (f'<span class="muted"> {dates[0][5:].replace("-", "/")}</span>'
+           if dates and dates[0] < curr else "")
+    badge = _lag_badge(conn, {"三大法人": idd, "Call/Put 三大法人": cpdd,
+                              "未平倉口數、前五大/前十大": dates[0] if dates else None})
     cppd = conn.execute("SELECT MAX(data_date) FROM options_inst_cp WHERE data_date<?",
                         (cpdd,)).fetchone()[0] if cpdd else None
     cpp = {r[0]: r[1:] for r in conn.execute(
@@ -436,6 +506,10 @@ def _sec_options(conn):
     ncp = {r[0]: r[1:] for r in conn.execute(
         "SELECT cp, foreign_net, trust_net, dealer_net FROM fut_night_opt "
         "WHERE data_date=?", (cpdd,))} if cpdd else {}
+    note = None
+    if private and cpdd:
+        ncp, why = _night_opt(conn, cpdd)
+        note = _split_note(why)
 
     left = ['<div class="col" style="flex:0 0 360px">']
     if ic:
@@ -480,20 +554,20 @@ def _sec_options(conn):
                     if ltp else f'{v:,.0f}')
         # 該權別今日交易拆日盤/夜盤(三大法人)
         sf = cpt.get(side)
-        thtml = (_trade_table(sf, ncp.get(side), "今日交易·三大法人(口)")
+        thtml = (_trade_table(sf, ncp.get(side), _trade_title(conn, cpdd, "·三大法人"), note)
                  if sf and sf[0] is not None else "")
         cols.append(f"""
         <div class="col" style="background:{tone}">
           <div class="colhd">{disp}<span class="oi">未平倉 {oi:,.0f} 口</span></div>
           {thtml}
-          <table><tr><th>特定法人</th><th class="num">買(前日Δ)</th><th class="num">賣(前日Δ)</th></tr>
+          <table><tr><th>特定法人{old}</th><th class="num">買(前日Δ)</th><th class="num">賣(前日Δ)</th></tr>
             <tr><td>前五大</td><td class="num">{bscell(b5, 0)}</td><td class="num">{bscell(s5, 2)}</td></tr>
             <tr><td>前十大</td><td class="num">{bscell(b10, 1)}</td><td class="num">{bscell(s10, 3)}</td></tr>
           </table>
         </div>""")
     return f"""
     <div class="card">
-      <div class="hd">🧩 臺指選擇權機構籌碼<small>{idd[5:].replace('-', '/')}(未平倉淨口數;前五/十大為所有契約特定法人)</small></div>
+      <div class="hd">🧩 臺指選擇權機構籌碼<small>{curr[5:].replace('-', '/')}(未平倉淨口數;前五/十大為所有契約特定法人)</small>{badge}</div>
       <div class="bd"><div class="cols">{''.join(cols)}</div></div>
     </div>"""
 
@@ -508,7 +582,7 @@ def _sec_pc(conn):
     prev = rows[1] if len(rows) > 1 else None
     return f"""
     <div class="card">
-      <div class="hd">🍩 臺指選擇權 Put/Call Ratio<small>{dd[5:].replace('-', '/')}</small></div>
+      <div class="hd">🍩 臺指選擇權 Put/Call Ratio<small>{dd[5:].replace('-', '/')}</small>{_lag_badge(conn, {"PC": dd})}</div>
       <div class="bd"><div class="cols">
         {_donut("成交量比", vr, (vr - prev[3]) if prev else 0, pv, cv, "賣(Put)", "買(Call)")}
         {_donut("未平倉比", oir, (oir - prev[6]) if prev else 0, po, co, "賣(Put)", "買(Call)")}
@@ -659,12 +733,21 @@ def _sec_macro(conn):
 
 
 def _sec_fut_night(conn):
-    from sources.fut_night import CONTRACTS, roll_detail
+    from sources.fut_night import (CONTRACTS, NO_INST, NO_QUOTE, expected_date,
+                                   roll_detail)
     row = conn.execute(
         "SELECT data_date, close, chg, chg_pct, high, low, volume, month "
         "FROM fut_night ORDER BY data_date DESC LIMIT 1").fetchone()
-    if not row:
-        return "", None
+    exp = expected_date(conn, date.today())
+    if not row or row[0] < exp:      # 剛收盤的那節還沒公布,不拿前一晚的充數
+        return f"""
+    <div class="card">
+      <div class="hd">🌙 台指期夜盤<small>{exp[5:].replace('-', '/')}(凌晨5點收盤)</small></div>
+      <div class="bd">
+        <div class="lbl">行情　{NO_QUOTE}</div>
+        <div class="lbl">三大法人　{NO_INST}</div>
+      </div>
+    </div>""", None
     dd, close, chg, pct, high, low, vol, mon = row
     rd = roll_detail(conn, dd, mon)
     roll = ""
@@ -717,6 +800,8 @@ def _sec_fut_night(conn):
             '<table><tr><th>買賣權</th><th class="num">外資</th>'
             '<th class="num">投信</th><th class="num">自營</th></tr>'
             + "".join(rows_html) + "</table>")
+    if not tables:
+        tables.append(f'<div class="lbl">三大法人　{NO_INST}</div>')
 
     html = f"""
     <div class="card">
@@ -758,10 +843,56 @@ def render_morning(conn):
     return _screenshot(body, "morning.png"), (mdd or fdd)
 
 
+def render_night(conn):
+    """早上傳主人的夜盤三大法人圖。回傳 (png path, 資料日);今天這節沒有就回 None。"""
+    dd = date.today().isoformat()
+    inst = night_inst(conn, dd)
+    if not inst:
+        return None
+    day = dd[5:].replace("-", "/")
+    quote = ""
+    row = conn.execute("SELECT close, chg, chg_pct, high, low, volume, month "
+                       "FROM fut_night WHERE data_date=?", (dd,)).fetchone()
+    if row:
+        close, chg, pct, high, low, vol, mon = row
+        cls = "up" if chg > 0 else ("dn" if chg < 0 else "flat")
+        arrow = "▲" if chg > 0 else ("▼" if chg < 0 else "—")
+        quote = f"""
+    <div class="card" style="flex:0 0 340px">
+      <div class="hd">🌙 台指期夜盤<small>{day}</small></div>
+      <div class="bd">
+        <div class="lbl">收盤（{int(mon[4:])}月）</div>
+        <div class="big {cls}">{close:,.0f}</div>
+        <div class="{cls}" style="font-size:16px;font-weight:700">{arrow} {abs(chg):,.0f}（{pct:+.2f}%）</div>
+        <div class="lbl">高 {high:,.0f}　低 {low:,.0f}<br>成交 {vol:,.0f} 口</div>
+      </div>
+    </div>"""
+    opt, why = _night_opt(conn, dd)
+    rows = "".join(
+        f"<tr><td>{name}</td>" + "".join(
+            '<td class="num flat">—</td>' if v is None else f'<td class="num">{_sgn(v)}</td>'
+            for v in vals) + "</tr>"
+        for name, vals in [(n, inst[n]) for n in ("台指", "小台", "微台") if n in inst] + [
+            ("臺指選擇權 Call", opt.get("買權", (None,) * 3)),
+            ("臺指選擇權 Put", opt.get("賣權", (None,) * 3))])
+    why = why and f'<div class="subnote muted">選擇權留白:{why}</div>'
+    body = f"""<!DOCTYPE html><html><head><meta charset="utf-8">
+    <style>{CSS}</style></head><body>
+    <div class="row">{quote}
+    <div class="card">
+      <div class="hd">📊 夜盤三大法人<small>資料日 {day}(交易淨額/口,+買超 −賣超)</small></div>
+      <div class="bd"><table style="font-size:19px"><tr><th>契約</th><th class="num">外資</th>
+        <th class="num">投信</th><th class="num">自營</th></tr>{rows}</table>{why}</div>
+    </div></div>
+    <div class="note">夜盤為前一交易日 15:00 到次日凌晨 05:00,歸屬 {day} 交易日。</div>
+    </body></html>"""
+    return _screenshot(body, "night.png", PRIVATE), dd
+
+
 # ================================================================ 產圖與遞送
-def _screenshot(body, name):
-    """HTML → Chrome 截圖 → 裁底部白邊,回傳 png path。"""
-    out_dir = store.REPORTS / date.today().isoformat()
+def _screenshot(body, name, root=None):
+    """HTML → Chrome 截圖 → 裁底部白邊,回傳 png path。root 預設 reports/(會公開)。"""
+    out_dir = (root or store.REPORTS) / date.today().isoformat()
     out_dir.mkdir(parents=True, exist_ok=True)
     html_path = out_dir / name.replace(".png", ".html")
     png_path = out_dir / name
@@ -803,9 +934,10 @@ def render(conn):
 
 
 def render_chips_pre(conn):
-    """先行版:期貨/選擇權機構籌碼 + Put/Call Ratio(盤後 15 點多公布即可出,
-    不含融資融券等較晚公布項目)。回傳 (png path, 資料日) 或 None。"""
-    fut, opt, pc = _sec_futures(conn), _sec_options(conn), _sec_pc(conn)
+    """先行版:期貨/選擇權機構籌碼 + Put/Call Ratio(三大法人當天到齊即可出,
+    不含融資融券等較晚公布項目)。含夜盤數字,只傳主人的 Telegram。
+    回傳 (png path, 資料日) 或 None。"""
+    fut, opt, pc = _sec_futures(conn, True), _sec_options(conn, True), _sec_pc(conn)
     if not (fut or opt or pc):
         return None
     body = f"""<!DOCTYPE html><html><head><meta charset="utf-8">
@@ -816,17 +948,20 @@ def render_chips_pre(conn):
     <div class="note">先行版:期貨/選擇權機構籌碼與 Put/Call Ratio;融資融券、現貨法人等較晚公布項目見晚間完整版。</div>
     </body></html>"""
     dd = conn.execute("SELECT MAX(data_date) FROM futures_inst").fetchone()[0]
-    return _screenshot(body, "chips_pre.png"), dd
+    return _screenshot(body, "chips_pre.png", PRIVATE), dd
 
 
-def chips_pre_ready(conn):
-    """先行版所需(期貨/選擇權/PC)當日資料是否全齊,避免推出殘缺的先行版。"""
+def chips_pre_missing(conn):
+    """先行版還缺哪些當日三大法人資料;空清單 = 可以發。
+
+    大額交易人、PC 比不在此列:沒到就用前一交易日的,圖上有註記。
+    """
     today = date.today().isoformat()
-    for t in ("futures_inst", "futures_lt", "options_inst",
-              "options_inst_cp", "options_lt", "pc_ratio"):
-        if conn.execute(f"SELECT MAX(data_date) FROM {t}").fetchone()[0] != today:
-            return False
-    return True
+    n = {t: conn.execute(f"SELECT COUNT(*) FROM {t} WHERE data_date=?",
+                         (today,)).fetchone()[0]
+         for t in ("futures_inst", "options_inst", "options_inst_cp")}
+    return ([] if n["futures_inst"] == 3 else ["期貨法人"]) + (
+        [] if n["options_inst"] and n["options_inst_cp"] == 2 else ["選擇權法人"])
 
 
 # ================================================================ 主動式 ETF 持股異動
@@ -993,9 +1128,11 @@ def render_stocks(conn):
     return _screenshot(body, "stocks.png"), dd
 
 
-_RENDER = {"chips": render, "morning": render_morning,
-           "chips_pre": render_chips_pre, "etf": render_etf,
+# 走 LINE(先推上公開的 GitHub)的圖;只傳主人的不可放進來
+_RENDER = {"chips": render, "morning": render_morning, "etf": render_etf,
            "stocks": render_stocks}
+_PRIVATE = {"chips_pre": (render_chips_pre, "期貨籌碼先行版"),
+            "night": (render_night, "期貨夜盤三大法人")}
 
 
 def _git(base, *args, timeout=60):
@@ -1030,7 +1167,16 @@ def _push_verified(base):
         raise
 
 
-def deliver(conn, cfg, notifier, key):
+def deliver_private(conn, key):
+    """render → 直接上傳到主人的 Telegram;不 commit、不推 LINE。失敗丟例外。"""
+    render_, title = _PRIVATE[key]
+    got = render_(conn)
+    if not got:
+        raise RuntimeError("沒有資料可以產圖")
+    telegram.photo(got[0], f"{title} {got[1][5:].replace('-', '/')}")
+
+
+def deliver(conn, cfg, notifier, key, sig):
     """render → 單獨 commit/push PNG → LINE 推圖。回傳是否成功推出圖片。"""
     got = _RENDER[key](conn)
     if not got:
@@ -1046,6 +1192,6 @@ def deliver(conn, cfg, notifier, key):
     if r.returncode == 0:  # 有新內容才需要 push
         _push_verified(base)
     url = RAW_URL.format(dd=date.today().isoformat(), name=png_path.name)
-    notifier.push_image(cfg, key, url)
+    notifier.push_image(cfg, key, url, sig)
     print(f"[dashboard] {key} 已推播圖片 {rel}")
     return True
