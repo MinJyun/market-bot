@@ -24,6 +24,11 @@ import requests
 from core import store
 
 NAME = "active_etf"
+RETRY_ROUNDS = 2      # 連線類問題等全部抓完一輪後再補抓幾輪
+RETRY_WAIT = 20       # 每輪補抓前等幾秒
+# fetch 開始後超過這個秒數就不再開始補抓:12 檔全逾時的話一輪就要 6 分鐘多,
+# 不設限的話三輪會逼近 daily.sh 整輪 20 分鐘的上限
+RETRY_DEADLINE = 360
 TOP_N = 5  # LINE 訊息每檔加碼/減碼各列前幾筆,其餘彙總為一行
 
 UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
@@ -390,7 +395,9 @@ def parse_kgi(etf, text):
 
     m = re.search(r"\((\d{4})/(\d{2})/(\d{2})\)\s*每受益權單位淨資產價值", t)
     if not m:
-        raise LookupError(f"kgi {etf} 找不到資料日(可能非交易日或改版)")
+        if "暫停使用" in t:      # 2026-12-25 實例:官網公告系統更新,整天時斷時續
+            raise LookupError(f"kgi {etf} 官網維護中,暫停使用")
+        raise LookupError(f"kgi {etf} 找不到資料日(可能改版)")
     data_date = f"{m.group(1)}-{m.group(2)}-{m.group(3)}"
     um = re.search(r"已發行受益權單位總數\s*([\d,]+)", t)
     total_assets = money("基金淨資產價值(元)")
@@ -516,19 +523,56 @@ def _save(conn, snap):
               h["weight"]) for h in snap["holdings"]])
 
 
+def _is_conn_error(e):
+    """連線類問題(逾時、斷線、對方中斷)才值得補抓;HTTP 狀態碼與解析問題不算。
+
+    curl_cffi 把 HTTP/2 CANCEL(92)歸在 HTTPError,與 raise_for_status 同類別,
+    只能靠 code 分:有 curl 代碼才是傳輸層的問題,狀態碼造成的 code 是 0。
+    """
+    from curl_cffi import CurlError
+    if isinstance(e, CurlError):
+        return bool(e.code)
+    return isinstance(e, (requests.ConnectionError, requests.Timeout,
+                          requests.exceptions.ChunkedEncodingError))
+
+
 def fetch(conn):
-    failures = []
-    for etf in FUNDS:
-        try:
-            snap = _fetch_one(etf)
-            _save(conn, snap)
-            print(f"[fetch] {etf}: 資料日 {snap['data_date']},"
-                  f"{len(snap['holdings'])} 檔持股")
-        except Exception as e:
-            failures.append(etf)
-            print(f"[fetch] {etf}: 失敗 — {e}", file=sys.stderr)
-        time.sleep(1)
-    return failures
+    start = time.monotonic()
+    failures, pending = [], list(FUNDS)
+
+    def late():
+        return time.monotonic() - start > RETRY_DEADLINE
+
+    def fail(etf, e):
+        failures.append(etf)
+        print(f"[fetch] {etf}: 失敗 — {e}", file=sys.stderr)
+
+    for left in range(RETRY_ROUNDS, -1, -1):     # left = 之後還剩幾輪補抓
+        again = {}
+        for etf in pending:
+            if left < RETRY_ROUNDS and late():
+                again[etf] = errors[etf]
+                continue
+            try:
+                snap = _fetch_one(etf)
+                _save(conn, snap)
+                print(f"[fetch] {etf}: 資料日 {snap['data_date']},"
+                      f"{len(snap['holdings'])} 檔持股")
+            except Exception as e:
+                if _is_conn_error(e):
+                    again[etf] = e
+                else:
+                    fail(etf, e)
+            time.sleep(1)
+        pending, errors = list(again), again
+        if not pending or not left or late():
+            break
+        # 體檢會掃 log 的字樣,這行刻意不寫成失敗,也不附原始訊息
+        print(f"[fetch] {NAME} 連線不穩,{RETRY_WAIT} 秒後補抓:{'、'.join(pending)}")
+        time.sleep(RETRY_WAIT)
+    for etf in pending:
+        fail(etf, errors[etf])
+    return sorted(failures, key=list(FUNDS).index)
 
 
 def backfill(conn, days):
