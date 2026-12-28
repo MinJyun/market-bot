@@ -11,7 +11,9 @@ export TZ=Asia/Taipei      # 程式內的日期/時窗/交易日判斷一律用�
 ts() { date +'%m-%d %H:%M:%S' }
 
 # 沒有時段到期就安靜結束（每 10 分鐘會進來一次，不要洗 log）
-SLOT=$(/usr/bin/python3 tools_slot.py due) || exit 0
+DUE=$(/usr/bin/python3 tools_slot.py due) || exit 0
+SLOT=${DUE% *}      # HH:MM
+MODE=${DUE#* }      # daily;推播失敗後的重試為 notify(資料已抓完,只補推播)
 
 # 剛喚醒時 DNS 常還沒就緒，整輪抓取會全軍覆沒（2026-10-03、10-05 兩次）。
 # 此時**不記錄時段**直接退出，下一次巡邏（30 分鐘後）會重試同一個時段。
@@ -25,12 +27,12 @@ if [ $ok -eq 0 ]; then
     exit 0
 fi
 
-echo "[$(ts)] [daily.sh] ===== $SLOT 時段開始 ====="
+echo "[$(ts)] [daily.sh] ===== $SLOT 時段開始$([ "$MODE" = notify ] && echo '（重試,只補推播）') ====="
 
 # 整輪上限 20 分鐘：任何一處網路呼叫 hang 住都不能佔住 launchd 的 job
 # （2026-09-18 那輪卡在 Google Sheets 14 小時，吃掉隔天早報）
 TIMEOUT=1200
-/usr/bin/python3 -u -W ignore main.py daily &
+/usr/bin/python3 -u -W ignore main.py $MODE &
 py_pid=$!
 (
     sleep $TIMEOUT
@@ -48,8 +50,10 @@ pkill -P $watchdog_pid 2>/dev/null   # 先殺它的 sleep，否則 sleep 會拖�
 kill $watchdog_pid 2>/dev/null
 
 # 網路是通的（上面驗過），這輪就算有個別來源失敗也記為跑過，避免每 30
-# 分鐘重抓一次撞限流；漏掉的資料下個時段或隔天的回補會補上
-/usr/bin/python3 tools_slot.py done "$SLOT"
+# 分鐘重抓一次撞限流；漏掉的資料下個時段或隔天的回補會補上。
+# 推播失敗或程式中斷（含逾時）則不記為跑過，下次巡邏重試，次數有上限
+/usr/bin/python3 tools_slot.py done "$SLOT" $rc
+/usr/bin/python3 -W ignore tools_slot.py audit    # 前幾天漏發的,寫一行「失敗：…沒有推播」
 
 git add -A data reports
 if ! git diff --cached --quiet; then

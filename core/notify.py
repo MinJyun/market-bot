@@ -14,6 +14,8 @@ targets 未指定的來源用 to 當預設。
 """
 import json
 import time
+import uuid
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import requests
@@ -22,6 +24,8 @@ from core import store
 
 CONFIG = Path(__file__).parent.parent / "line_config.json"
 STATE = store.BASE / "notify_state.json"
+# 每日實際發出的組別 {"YYYY-MM-DD": {組別: "HH:MM"}},tools_slot.py audit 用來查漏發
+PUSH_LOG = store.BASE / "push_log.json"
 
 
 def load_config():
@@ -47,35 +51,51 @@ def _target(cfg, source):
     return cfg.get("targets", {}).get(source) or cfg.get("to")
 
 
-def _post_line(token, body):
-    """推播 API 呼叫;連線層錯誤(如剛喚醒 DNS 未就緒)重試 3 次。"""
+def _retry_key(source, sig, kind):
+    """同一天、同一組、同一份資料、同一種訊息 → 固定的 LINE 重試金鑰。
+
+    LINE 對 24 小時內重複的 X-Line-Retry-Key 回 409 且不再送出,所以「其實
+    已送達、但回應逾時」的推播,重試也不會變成兩則。
+    """
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, json.dumps(
+        [date.today().isoformat(), source, sig, kind], sort_keys=True)))
+
+
+def _post_line(token, body, retry_key):
+    """推播 API 呼叫;連線錯誤或逾時重試 3 次(靠 retry_key 保證不重複送)。"""
     for attempt in range(3):
         try:
             r = requests.post(
                 "https://api.line.me/v2/bot/message/push",
-                headers={"Authorization": f"Bearer {token}"},
+                headers={"Authorization": f"Bearer {token}",
+                         "X-Line-Retry-Key": retry_key},
                 json=body, timeout=30)
             break
-        except requests.ConnectionError as e:
+        except (requests.ConnectionError, requests.Timeout) as e:
             if attempt == 2:
                 raise
             print(f"[notify] 連線失敗({e.__class__.__name__}),20 秒後重試")
             time.sleep(20)
+    if r.status_code == 409:      # 同一金鑰先前已被接受 = 早就送出了
+        print("[notify] LINE 回覆這則先前已送出,不重送")
+        return
     if r.status_code != 200:
         raise RuntimeError(f"LINE push 失敗 {r.status_code}: {r.text}")
 
 
-def push(token, to, text):
+def push(token, to, text, retry_key):
     _post_line(token, {"to": to,
-                       "messages": [{"type": "text", "text": text[:4900]}]})
+                       "messages": [{"type": "text", "text": text[:4900]}]},
+               retry_key)
 
 
-def push_image(cfg, source, url):
+def push_image(cfg, source, url, sig):
     """推播圖片訊息(url 須為公開 HTTPS,LINE 於送達時抓取)。"""
     _post_line(_token(cfg),
                {"to": _target(cfg, source),
                 "messages": [{"type": "image", "originalContentUrl": url,
-                              "previewImageUrl": url}]})
+                              "previewImageUrl": url}]},
+               _retry_key(source, sig, "image"))
 
 
 def quota_status(cfg):
@@ -93,6 +113,44 @@ def quota_status(cfg):
 
 def _load_state():
     return json.loads(STATE.read_text()) if STATE.exists() else {}
+
+
+def load_push_log():
+    return json.loads(PUSH_LOG.read_text()) if PUSH_LOG.exists() else {}
+
+
+def _log_push(source):
+    log = load_push_log()
+    log.setdefault(date.today().isoformat(), {})[source] = f"{datetime.now():%H:%M}"
+    keep = (date.today() - timedelta(days=60)).isoformat()
+    PUSH_LOG.write_text(json.dumps({d: v for d, v in log.items() if d >= keep},
+                                   ensure_ascii=False, indent=1))
+
+
+def notify_private(source, send):
+    """執行 send()(傳主人的 Telegram 私訊),成功才寫推播紀錄。
+
+    失敗就讓例外往外丟,由 main.py 記成推播失敗、下次巡邏重試;不退回 LINE。
+    一天一次由呼叫端查 push_log 決定。
+    """
+    send()
+    _log_push(source)
+    print(f"[notify] {source}: 已傳 Telegram")
+
+
+def missed_before(source, sig):
+    """資料最新日是過去某天、而那天這組沒發出 → 回傳該日(隔天不補發舊圖)。
+
+    紀錄涵蓋不到的日期一律視為發過;那天發過、之後才更新的資料照常可推。
+    """
+    log = load_push_log()
+    days = [v for s in sig.values() for v in s.values()
+            if isinstance(v, str) and len(v) == 10]
+    newest = max(days, default=None)
+    if newest and log and min(log) <= newest < date.today().isoformat() \
+            and source not in log.get(newest, {}):
+        return newest
+    return None
 
 
 def notify(cfg, source, text, sig, dry_run=False, image_deliver=None):
@@ -131,7 +189,8 @@ def notify(cfg, source, text, sig, dry_run=False, image_deliver=None):
         if retry_img:   # 文字稍早已送出,補圖又失敗 —— 不重送文字
             print(f"[notify] {source}: 補圖仍失敗,文字稍早已送出,不重送")
             return False
-        push(_token(cfg), _target(cfg, source), text)
+        push(_token(cfg), _target(cfg, source), text,
+             _retry_key(source, sig, "text"))
         via = f"文字 {len(text)} 字"
     state[source] = sig
     if via == "圖片" or image_deliver is None:
@@ -139,5 +198,6 @@ def notify(cfg, source, text, sig, dry_run=False, image_deliver=None):
     else:
         state[tkey] = sig
     STATE.write_text(json.dumps(state, ensure_ascii=False, indent=1))
+    _log_push(source)
     print(f"[notify] {source}: 已推播（{via}）")
     return True
