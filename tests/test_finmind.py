@@ -451,12 +451,18 @@ class MorningTest(Base):
 
 
 class ChipsPreTest(Base):
+    def setUp(self):
+        super().setUp()
+        for m in main.SPOT.values():                    # 現貨已到齊;等現貨的規則在 test_spot.py
+            m.init(self.conn)
+            self.conn.execute(f"INSERT INTO {m.NAME} VALUES (?,1,1,1,3,'')", (D1,))
+
     def hold(self, day, hour, log=None):
         self.at(day, hour)
         with mock.patch("main.date", base.fake_date(day)), \
                 mock.patch("main.datetime", fake_datetime(day, hour)), \
                 mock.patch.object(main.notifier, "load_push_log", lambda: log or {}):
-            return main._chips_pre_hold(self.conn)
+            return main._chips_pre_hold(self.conn, main.datetime.now(), wait=False)
 
     def test_rules(self):
         self.assertEqual(self.hold(D1, 8), "只在 15~21 點間推播")

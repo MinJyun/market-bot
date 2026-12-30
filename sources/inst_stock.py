@@ -126,10 +126,12 @@ def build_message(conn):
         return None, {}
     odd = conn.execute("SELECT MAX(data_date) FROM inst_otc_stock").fetchone()[0]
 
+    # 兩市場資料日不同時標出上櫃的日期
+    otc_day = f"({odd[5:].replace('-', '/')})" if odd and odd != dd else ""
     lines = [f"📊 個股籌碼 {dd[5:].replace('-', '/')}"]
     _market_sections(conn, "上市", "inst_stock", dd, lines)
     if odd:
-        _market_sections(conn, "上櫃", "inst_otc_stock", odd, lines)
+        _market_sections(conn, "上櫃" + otc_day, "inst_otc_stock", odd, lines)
 
     # ETF 關注股:主動 ETF 持股 ∩ 上市+上櫃法人買賣超
     by_code = {r[0]: r for r in conn.execute(
@@ -141,7 +143,7 @@ def build_message(conn):
     watch = active_etf.latest_holding_codes(conn) & by_code.keys()
     if watch:
         top = sorted((by_code[c] for c in watch), key=lambda r: -abs(r[2]))[:5]
-        lines.append("▍ETF關注股(交叉比對主動ETF目前持股)")
+        lines.append("▍ETF關注股(交叉比對主動ETF目前持股)" + (otc_day and f"※ 上櫃為{otc_day}"))
         lines += [f"　{name}({code}) {net / 1000:+,.0f}張"
                   for code, name, net in top]
 

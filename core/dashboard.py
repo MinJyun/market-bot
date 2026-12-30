@@ -174,12 +174,18 @@ def _sec_index(conn):
     return html, dd
 
 
-def _sec_inst(conn, table, title):
+def _sec_inst(conn, table, title, day=None):
+    """現貨三大法人卡,預設用最新一天;給 day 就只用那天的,沒有則寫「尚未公布」。"""
     row = conn.execute(
         f"SELECT data_date, foreign_net, trust_net, dealer_net, total_net "
-        f"FROM {table} ORDER BY data_date DESC LIMIT 1").fetchone()
+        f"FROM {table} WHERE data_date=COALESCE(?, data_date) "
+        "ORDER BY data_date DESC LIMIT 1", (day,)).fetchone()
     if not row:
-        return ""
+        return day and f"""
+    <div class="card">
+      <div class="hd">👥 {title}<small>{day[5:].replace('-', '/')}</small></div>
+      <div class="bd"><div class="mid flat" style="padding:14px 0">尚未公布</div></div>
+    </div>""" or ""
     dd, fo, tr, de, to = row
     rows = "".join(
         f"<tr><td>{n}</td><td class='num'>{_bs(v)}</td></tr>"
@@ -879,27 +885,29 @@ def render(conn):
 
 
 def render_chips_pre(conn):
-    """先行版:期貨/選擇權機構籌碼 + Put/Call Ratio(三大法人當天到齊即可出,
-    不含融資融券等較晚公布項目)。含夜盤數字,只傳主人的 Telegram。
-    回傳 (png path, 資料日) 或 None。"""
+    """先行版:現貨三大法人 + 期貨/選擇權機構籌碼 + Put/Call Ratio(不含融資融券等
+    較晚公布項目)。含夜盤數字,只傳主人的 Telegram。現貨只放與期貨同一天的,
+    沒有就寫「尚未公布」。回傳 (png path, 資料日) 或 None。"""
     fut, opt, pc = _sec_futures(conn, True), _sec_options(conn, True), _sec_pc(conn)
     if not (fut or opt or pc):
         return None
+    dd = conn.execute("SELECT MAX(data_date) FROM futures_inst").fetchone()[0]
     body = f"""<!DOCTYPE html><html><head><meta charset="utf-8">
     <style>{CSS}</style></head><body>
+    <div class="row">{_sec_inst(conn, 'inst_spot', '上市三大法人現貨買賣超', dd)}
+                      {_sec_inst(conn, 'inst_otc', '上櫃三大法人現貨買賣超', dd)}</div>
     <div class="row">{pc}</div>
     <div class="row">{fut}</div>
     <div class="row">{opt}</div>
-    <div class="note">先行版:期貨/選擇權機構籌碼與 Put/Call Ratio;融資融券、現貨法人等較晚公布項目見晚間完整版。</div>
+    <div class="note">先行版:現貨三大法人、期貨/選擇權機構籌碼與 Put/Call Ratio;融資融券等較晚公布項目見晚間完整版。</div>
     </body></html>"""
-    dd = conn.execute("SELECT MAX(data_date) FROM futures_inst").fetchone()[0]
     return _screenshot(body, "chips_pre.png", PRIVATE), dd
 
 
 def chips_pre_missing(conn):
     """先行版還缺哪些當日三大法人資料;空清單 = 可以發。
 
-    大額交易人、PC 比不在此列:沒到就用前一交易日的,圖上有註記。
+    大額交易人、PC 比不在此列:沒到就用前一交易日的,圖上有註記。現貨見 main.py。
     """
     today = date.today().isoformat()
     n = {t: conn.execute(f"SELECT COUNT(*) FROM {t} WHERE data_date=?",
@@ -1041,13 +1049,14 @@ def _sec_stock_etf(conn, dd, odd):
     if not watch:
         return ""
     top = sorted((by_code[c] for c in watch), key=lambda r: -abs(r[2]))[:8]
+    mixed = f"(上櫃為 {odd[5:].replace('-', '/')})" if odd and odd != dd else ""
     rows = "".join(
         f'<div class="etfrow"><span>{name}<span class="muted">{code}</span></span>'
         f'<b class="{"up" if net > 0 else "dn"}">{net / 1000:+,.0f}張</b></div>'
         for code, name, net in top)
     return f"""
     <div class="card">
-      <div class="hd">🎯 ETF關注股<small>主動ETF持股 ∩ 三大法人買賣超</small></div>
+      <div class="hd">🎯 ETF關注股<small>主動ETF持股 ∩ 三大法人買賣超{mixed}</small></div>
       <div class="bd"><div class="etfcol">{rows}</div></div>
     </div>"""
 

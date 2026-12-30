@@ -23,6 +23,7 @@ Telegram 私訊,不經 LINE 與 GitHub。
 import argparse
 import json
 import sys
+import time
 import traceback
 from datetime import date, datetime
 
@@ -42,8 +43,8 @@ GROUPS = [
     ("stocks", "個股籌碼", [inst_stock]),
     # 早上這組只傳主人的 Telegram(圖含夜盤三大法人),不走 LINE;文字照寫 daily.md
     ("night", "國際總經與夜盤", [macro, fedwatch, fut_night]),
-    # 先行版:期貨/選擇權三大法人當天到齊即出圖(約 15 點多),不等融資等較晚項目。
-    # 成員與 chips 重疊(只重出這幾塊);只傳主人的 Telegram,不走 LINE。
+    # 先行版:現貨、期貨、選擇權三大法人當天到齊即出圖(約 15 點多),不等融資等較晚
+    # 項目。成員與 chips 重疊(只重出這幾塊);只傳主人的 Telegram,不走 LINE。
     ("chips_pre", "期貨選擇權先行版", [futures_traders, options_traders, pc_ratio]),
 ]
 # 各組實發時窗 [起, 迄):night 早上 8 點排程發(美股收盤+夜盤剛結束);
@@ -54,14 +55,38 @@ SEND_WINDOW = {"night": (6, 12), "chips": (21, 24), "stocks": (21, 24),
 # 這些組優先推圖(渲染成儀表板 PNG),圖成功就不再推重複的文字;圖失敗退回文字
 IMAGE_GROUPS = {"chips", "etf", "stocks"}
 NIGHT_LAST = (8, 40)    # 早上最後一個時段(tools_slot.SLOTS):缺資料也傳,不再等
+SPOT = {"上市": inst_spot, "上櫃": inst_otc}     # 先行版要等的現貨三大法人
+SPOT_LAST = (15, 30)    # 這個時段(tools_slot.SLOTS)起,現貨沒到齊也傳先行版
+SPOT_TRIES, SPOT_PAUSE = 5, 120     # 只差現貨時,同一輪內再查幾次、間隔幾秒
 SOURCES = {s.NAME: s for _, _, members in GROUPS for s in members}
 
 
-def _chips_pre_hold(conn):
+def _spot_missing(conn):
+    """還沒有當天現貨三大法人的市場。"""
+    return [name for name, s in SPOT.items() if not conn.execute(
+        f"SELECT 1 FROM {s.NAME} WHERE data_date=?", (date.today().isoformat(),)).fetchone()]
+
+
+def _wait_spot(conn):
+    """只差現貨時,每隔 SPOT_PAUSE 秒重查還缺的市場(其他來源不重抓)。回傳仍缺的。"""
+    for i in range(SPOT_TRIES):
+        if not (missing := _spot_missing(conn)):
+            break
+        print(f"[notify] chips_pre: {'、'.join(missing)}現貨法人尚未公布,"
+              f"{SPOT_PAUSE} 秒後再查({i + 1}/{SPOT_TRIES})", flush=True)
+        time.sleep(SPOT_PAUSE)
+        for name in missing:
+            SPOT[name].fetch_today(conn)
+    return _spot_missing(conn)
+
+
+def _chips_pre_hold(conn, started, wait):
     """先行版這輪不發的原因;可以發則回 None。
 
     期貨、選擇權三大法人當天都到齊才發,一天只發一次;21 點起由完整版接手,
     還沒發也不補發(--catchup 也一樣),只在紀錄寫明原因。
+    現貨也等到齊;SPOT_LAST 那輪起缺的標「尚未公布」照發。wait 為這輪可否等著重查,
+    started 為本輪開始的時刻。
     """
     lo, hi = SEND_WINDOW["chips_pre"]
     hour, today = datetime.now().hour, date.today()
@@ -76,7 +101,12 @@ def _chips_pre_hold(conn):
     why = f"{'、'.join(missing)}當日資料未齊"
     if hour >= hi:
         return f"今天沒發,不補發({why if missing else f'當日資料到 {hi} 點後才齊'})"
-    return why if missing else None
+    if missing:
+        return why
+    spot = _wait_spot(conn) if wait else _spot_missing(conn)
+    if spot and (started.hour, started.minute) < SPOT_LAST:
+        return f"{'、'.join(spot)}現貨法人尚未公布,等下一個時段"
+    return None
 
 
 def _night_hold(conn, started, catchup):
@@ -240,7 +270,8 @@ def main():
                 # --catchup:時段被睡過去才補推,內容對不對由資料簽章決定,
                 # 不該再被「現在幾點」擋下。重複送由 notify 去重負責
                 if key == "chips_pre":
-                    hold = _chips_pre_hold(conn)
+                    hold = _chips_pre_hold(
+                        conn, started, wait=args.command == "daily" and not only)
                 elif key == "night":
                     hold = ("只處理指定來源" if only else
                             _night_hold(conn, started, args.catchup))

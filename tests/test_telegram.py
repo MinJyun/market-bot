@@ -17,7 +17,7 @@ from unittest import mock
 
 import main
 from core import dashboard, notify, store, taifex_web as web, telegram
-from sources import fut_night, macro
+from sources import fut_night, inst_otc, inst_spot, macro
 from tests import test_push_retry as push, test_taifex_web as webtest
 from tests.test_finmind import fm_data, ok
 from tests.test_taifex_openapi import payload
@@ -147,6 +147,7 @@ class Patrol(push.Base):
                 (dashboard, "date", push.FakeDate), (web, "date", push.FakeDate),
                 (dashboard, "PRIVATE", self.dir / "private"),
                 (dashboard, "chips_pre_missing", lambda c: self.missing),
+                (main, "_spot_missing", lambda c: []),          # 等現貨的規則在 test_spot.py
                 (dashboard, "_PRIVATE", {**dashboard._PRIVATE, "chips_pre": (
                     lambda c: (fake_screenshot("x", "chips_pre.png", dashboard.PRIVATE), D1), "先行版")}),
                 (dashboard, "_screenshot", fake_screenshot),
@@ -420,6 +421,8 @@ class ImageTest(webtest.Base):
     def setUp(self):
         super().setUp()
         self.close(D1)
+        inst_spot.init(self.conn)
+        inst_otc.init(self.conn)
         self.serve = lambda data: setattr(self, "finmind", lambda url, params, **kw: ok(
             [x for x in data.get(params["dataset"], [])
              if params["data_id"] in (x.get("futures_id"), x.get("option_id"))
@@ -476,6 +479,25 @@ class ImageTest(webtest.Base):
         with self.conn:
             self.conn.execute(f"UPDATE futures_inst SET trust_trade=NULL WHERE data_date='{D1}'")
         self.assertEqual(self.table("今日交易(口)")[0][1], ["—", "+5", "—"])
+
+    def spot(self, table, day, v):
+        self.conn.execute(f"INSERT INTO {table} VALUES (?,?,?,?,?,'')",
+                          (day, *(x * 1e8 for x in v), sum(v) * 1e8))
+
+    def test_spot_on_top_same_day_only(self):
+        """現貨在最上面;沒有當天的寫「尚未公布」,不拿前一天的數字。"""
+        text = lambda: re.sub(r"(<[^>]+>|\s)+", " ", dashboard.render_chips_pre(self.conn)[0][0])
+        self.spot("inst_spot", D1, (11.1, -22.2, 33.3))
+        self.spot("inst_otc", D0, (44.4, 55.5, 66.6))
+        got = text()
+        self.assertRegex(got, "上市三大法人現貨買賣超 12/28 .*外資 買超 11.1 投信 賣超 -22.2 自營 買超 33.3 "
+                              "合計 買超 22.2 .*上櫃三大法人現貨買賣超 12/28 尚未公布 .*Put/Call Ratio.*先行版:現貨三大法人")
+        self.assertNotIn("44.4", got)
+        self.assertNotIn("現貨法人等較晚", got)
+        self.spot("inst_otc", D1, (77.7, 1.1, 2.2))
+        self.assertIn("外資 買超 77.7", text())
+        self.assertNotIn("尚未公布", text())
+        self.assertIn("55.5", dashboard._sec_inst(self.conn, "inst_otc", "x", D0))
 
     def test_neither_small(self):
         self.assertNotIn("小台今日交易", dashboard.render_chips_pre(self.conn)[0][0])

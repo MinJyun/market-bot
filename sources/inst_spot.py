@@ -7,6 +7,7 @@ TWSE BFI82U「三大法人買賣金額統計表」——外資/投信/自營每�
 TWSE 開放 JSON、無 bot 防護,標準 requests 即可。可回補歷史。
 對外契約:NAME / fetch(conn) / backfill(conn, days) / build_message(conn)。
 """
+import time
 from datetime import date
 
 import requests
@@ -32,8 +33,10 @@ def init(conn):
 
 def _fetch_day(d: date):
     """回傳 (data_date, 淨額 dict, 原始 bytes) 或 None(該日無資料)。"""
+    # 證交所的 CDN 連「沒有資料」的回應也會快取(x-cache: HIT);帶時間戳才問得到最新的
     r = requests.get(URL, params={"type": "day", "dayDate": f"{d:%Y%m%d}",
-                                  "response": "json"}, headers=UA, timeout=20)
+                                  "response": "json", "_": int(time.time() * 1000)},
+                     headers=UA, timeout=20)
     r.raise_for_status()
     j = r.json()
     if j.get("stat") != "OK" or not j.get("data"):
@@ -63,6 +66,11 @@ def _save(conn, got):
 
 def fetch(conn):
     return fetch_recent(conn, NAME, _fetch_day, _save)
+
+
+def fetch_today(conn):
+    """只查今天的(先行版等現貨時重查用)。"""
+    fetch_recent(conn, NAME, _fetch_day, _save, lookback=1)
 
 
 def backfill(conn, days):
