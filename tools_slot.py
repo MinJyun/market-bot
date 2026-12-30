@@ -34,8 +34,8 @@ MAX_REFETCH = 1     # 抓取中當掉或逾時,重試得整輪重抓,只給一�
 MON_FRI = {0, 1, 2, 3, 4}
 MON_SAT = {0, 1, 2, 3, 4, 5}
 SLOTS = [
-    (8, 10, MON_SAT),    # 早報(週六報週五夜盤;週一/收假後為休市特別版)
-    (8, 40, MON_SAT),    # 早報第二輪:8:10 資料未齊或推播失敗時補
+    (8, 10, MON_SAT),    # 早上國際+夜盤圖(只傳 Telegram;週六報週五夜盤;週一/收假後為休市特別版)
+    (8, 40, MON_SAT),    # 第二輪:8:10 資料未齊時補,仍缺也傳
     (15, 10, MON_FRI),   # 期貨選擇權先行版(資料未齊時 chips_pre_ready 擋下,不推)
     (15, 30, MON_FRI),   # 先行版第二輪:15:10 未齊時補
     (16, 15, MON_FRI),   # 先行版補一輪
@@ -43,8 +43,10 @@ SLOTS = [
     (21, 30, MON_FRI),   # 完整籌碼 + 個股籌碼
 ]
 # 每天該發出的組別,以及它最後一個主要時段(漏發紀錄用這個時段稱呼)
-EXPECT = [("08:40", ["morning"]), ("08:40", ["night"]), ("18:00", ["chips_pre"]),
+EXPECT = [("08:40", ["night"]), ("18:00", ["chips_pre"]),
           ("18:00", ["etf"]), ("21:30", ["chips", "stocks"])]
+# 新增或改規則的組別從哪天起算;之前的日子沒有這項功能,不算漏發
+SINCE = {"night": "2026-12-29"}
 AUDIT_WAIT = 14     # 查不到大盤資料時最多等幾天才認定當天有開市
 
 
@@ -102,8 +104,8 @@ def _missed(conn, log, d):
     sent = log.get(d.isoformat(), {})
     out = []
     for slot, keys in EXPECT:
-        lost = [k for k in keys if k not in sent]
-        if lost and (morning if keys == ["morning"] else traded):
+        lost = [k for k in keys if k not in sent and d.isoformat() >= SINCE.get(k, "")]
+        if lost and (morning if keys == ["night"] else traded):
             out.append((slot, lost))
     return out
 

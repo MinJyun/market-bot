@@ -68,8 +68,11 @@ market-bot/
 - `chips_pre` 下午期貨籌碼先行版:期貨、選擇權三大法人當天都到齊才傳(約 15:20);21 點後
   不補發,原因寫在紀錄。含台指、小台、微台、臺指選擇權 Call/Put 的日盤/夜盤
   (日盤 = 全日 − 夜盤,相減算出)。
-- `night` 早上夜盤三大法人(期貨與臺指選擇權;選擇權沒讀到就留白照傳):每個交易日 08:10 或 08:40 那輪一讀到就傳;最後一次仍沒有
-  才傳一則短訊寫原因。休市日不傳(週六讀到的,下個交易日早上傳)。
+- `night` 早上國際+夜盤:國際總經、FedWatch、台指期夜盤行情、夜盤三大法人(台指、小台、
+  微台、臺指選擇權 Call/Put)。08:10 那輪國際資料(當輪剛抓的)與夜盤都齊就傳;有缺就等
+  08:40,仍缺也傳,缺的項目與原因寫在圖上。台股休市日:一般週六照傳(夜盤是週五晚上那節);
+  國定假日與連假期間不傳,收假後第一天的圖改報「休市期間變化」,夜盤是歸屬當天的那一節。
+  2026-12-29 起取代 LINE 早報;`daily.md` 的早報文字照舊(不含本機讀到的夜盤法人)。
 
 圖檔放 `exports/telegram/<日期>/`(已在 `.gitignore`)。傳送失敗算推播失敗,下次巡邏重試。
 Telegram 的 token、chat id 讀期貨專案既有的設定檔,目標不是個人私訊就不傳。
@@ -91,7 +94,7 @@ python3 main.py fetch --source active_etf   # 只處理指定來源(可重複)
 
 排程:`~/Library/LaunchAgents/com.minjyun.market-bot.plist`,週一至週五
 08:10、18:00、21:30 各跑一次 `daily.sh`;各 LINE 組有發送時窗(main.py
-`SEND_WINDOW`):morning(國際總經+夜盤)只在 6~12 點發、chips(法人籌碼)
+`SEND_WINDOW`):night(國際總經+夜盤,只傳 Telegram)只在 6~12 點發、chips(法人籌碼)
 只在 21~24 點發,其餘不限;去重讓多輪執行不重發。手動觸發:
 `launchctl kickstart gui/$(id -u)/com.minjyun.market-bot`。
 
@@ -140,8 +143,8 @@ fetch 順帶回補當月;backfill 依月往前。TWSE 開放 JSON、無 bot 防�
 | 美元指數、WTI原油、黃金、美債10Y、VIX、費半、S&P500 | Yahoo Finance chart API(免金鑰,每次抓近一月日線) |
 
 美股相關數值為台北時間清晨的美國收盤(訊息標注)。漲跌以 % 呈現(美債
-10Y 例外,用絕對百分點)。與 fut_night 同屬 morning 組,**早上 8 點排程推播**
-(美股剛收、夜盤剛結束)。fetch 即回補,不需 backfill。前身為 fx 來源。
+10Y 例外,用絕對百分點)。與 fut_night 同屬 night 組,**早上 8 點排程傳主人的
+Telegram**(美股剛收、夜盤剛結束)。fetch 即回補,不需 backfill。前身為 fx 來源。
 
 ## 資料源:fut_night(台指期夜盤)
 

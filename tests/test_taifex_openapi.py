@@ -309,7 +309,7 @@ class MorningTest(Base):
     def morning(self, today):
         self.at(today)
         text, sig = fut_night.build_message(self.conn)
-        return text, sig, dashboard._sec_fut_night(self.conn)[0]
+        return text, sig, dashboard._sec_night(self.conn, sig["date"])
 
     def test_yesterdays_night_not_shown_as_todays(self):
         self.close("2026-12-28")
@@ -319,8 +319,9 @@ class MorningTest(Base):
         for s in (text, html):
             self.assertIn("12/29", s)
             self.assertIn(fut_night.NO_QUOTE, s)
-            self.assertIn(fut_night.NO_INST, s)
             self.assertNotIn("38,000", s)
+        self.assertIn(fut_night.NO_INST, text)
+        self.assertIn("期貨沒有資料:", html)
         self.assertEqual(sig, {"date": "2026-12-29", "quote": 0, "inst": 0, "opt": 0})
 
     def test_saturday_expects_next_trading_day(self):
@@ -335,20 +336,22 @@ class MorningTest(Base):
         text, _, html = self.morning("2026-12-29")
         for s in (text, html):
             self.assertIn("38,000", s)
-            self.assertIn(fut_night.NO_INST, s)
             self.assertNotIn(fut_night.NO_QUOTE, s)
+        self.assertIn(fut_night.NO_INST, text)
+        self.assertNotIn(fut_night.NO_INST, html)
+        self.assertIn("期貨沒有資料:", html)
 
     def test_image_still_rendered(self):
         self.conn.execute("CREATE TABLE IF NOT EXISTS fedwatch (data_date, meeting_date)")
         self.conn.executemany("INSERT INTO macro VALUES (?,?,?)",
                               [("2026-12-28", "USDTWD", 32.5), ("2026-12-28", "SPX", 7000)])
         self.at("2026-12-29")
-        with mock.patch.object(dashboard, "_screenshot", lambda body, name: body), \
+        with mock.patch.object(dashboard, "_screenshot", lambda body, name, root: (body, root)), \
                 mock.patch.object(dashboard, "_fedwatch_block", lambda c: ""):
-            body, dd = dashboard.render_morning(self.conn)
+            (body, root), dd = dashboard.render_night(self.conn)
         self.assertIn("S&P500", body)
-        self.assertIn(fut_night.NO_INST, body)
-        self.assertEqual(dd, "2026-12-28")
+        self.assertIn("期貨沒有資料:", body)
+        self.assertEqual((root, dd), (dashboard.PRIVATE, "2026-12-29"))
 
 
 class FxTest(Base):

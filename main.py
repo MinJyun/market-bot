@@ -5,7 +5,7 @@
 LINE 推播:ETF 持股獨立一則、法人籌碼(現貨→期貨→選擇權)合併一則。
 daily 會先把所有來源抓齊,才組訊息推播。
 
-chips_pre(下午期貨籌碼)與 night(早上夜盤三大法人)含不可公開的夜盤數字,只傳主人的
+chips_pre(下午期貨籌碼)與 night(早上國際總經+夜盤)含不可公開的夜盤數字,只傳主人的
 Telegram 私訊,不經 LINE 與 GitHub。
 
 用法:
@@ -40,19 +40,20 @@ GROUPS = [
                           futures_traders, options_traders, pc_ratio,
                           my_chips]),
     ("stocks", "個股籌碼", [inst_stock]),
-    ("morning", "國際總經與夜盤", [macro, fedwatch, fut_night]),
+    # 早上這組只傳主人的 Telegram(圖含夜盤三大法人),不走 LINE;文字照寫 daily.md
+    ("night", "國際總經與夜盤", [macro, fedwatch, fut_night]),
     # 先行版:期貨/選擇權三大法人當天到齊即出圖(約 15 點多),不等融資等較晚項目。
     # 成員與 chips 重疊(只重出這幾塊);只傳主人的 Telegram,不走 LINE。
     ("chips_pre", "期貨選擇權先行版", [futures_traders, options_traders, pc_ratio]),
 ]
-# 各組實發時窗 [起, 迄):morning 早上 8 點排程發(美股收盤+夜盤剛結束);
+# 各組實發時窗 [起, 迄):night 早上 8 點排程發(美股收盤+夜盤剛結束);
 # chips 與 stocks 21:30 發——上櫃法人個股 18:00 尚未公布,提早發會在
 # 21:30 因簽章更新而重發一次。其餘不限。md 彙整照寫、dry-run 不受限。
-SEND_WINDOW = {"morning": (6, 12), "chips": (21, 24), "stocks": (21, 24),
+SEND_WINDOW = {"night": (6, 12), "chips": (21, 24), "stocks": (21, 24),
                "chips_pre": (15, 21), "etf": (18, 24)}
 # 這些組優先推圖(渲染成儀表板 PNG),圖成功就不再推重複的文字;圖失敗退回文字
-IMAGE_GROUPS = {"morning", "chips", "etf", "stocks"}
-NIGHT_LAST = (8, 40)    # 早上最後一次補讀夜盤的時段(tools_slot.SLOTS)
+IMAGE_GROUPS = {"chips", "etf", "stocks"}
+NIGHT_LAST = (8, 40)    # 早上最後一個時段(tools_slot.SLOTS):缺資料也傳,不再等
 SOURCES = {s.NAME: s for _, _, members in GROUPS for s in members}
 
 
@@ -78,30 +79,26 @@ def _chips_pre_hold(conn):
     return why if missing else None
 
 
-def _send_night(conn, started):
-    """夜盤三大法人圖:只傳主人的 Telegram,每個交易日一次。回傳失敗清單。
+def _night_hold(conn, started, catchup):
+    """早上傳主人的圖(國際總經+夜盤)這輪不傳的原因;可以傳則回 None。一天一次。
 
-    讀到當天的就傳;還會補讀時先不出聲,最後一次仍沒有才傳一則短訊說明原因。
-    started 為本輪開始的時刻。
+    國際資料是這輪剛抓的、夜盤也到齊就傳;還有下一個時段時先等,最後一個時段起
+    缺什麼都照傳,缺的寫在圖上。started 為本輪開始的時刻。
     """
+    lo, hi = SEND_WINDOW["night"]
     today = date.today()
-    sent = notifier.load_push_log().get(today.isoformat(), {})
-    lo, hi = SEND_WINDOW["morning"]
-    if not lo <= started.hour < hi or "night" in sent \
-            or not tw_calendar.is_trading_day(conn, today):
-        return []
-    from core import dashboard, telegram
-    try:
-        if dashboard.night_inst(conn, today.isoformat()):
-            notifier.notify_private("night", lambda: dashboard.deliver_private(conn, "night"))
-        elif (started.hour, started.minute) >= NIGHT_LAST and "night_none" not in sent:
-            why = taifex_web.why_missing(conn, "futContractsDateAh")
-            notifier.notify_private("night_none", lambda: telegram.text(
-                f"期貨夜盤三大法人 {today:%m/%d}:今天沒有資料({why})。"))
-    except Exception as e:
-        print(f"[notify] night: 失敗 — {e}")
-        return ["notify:night"]
-    return []
+    if not catchup and not lo <= started.hour < hi:
+        return f"只在 {lo}~{hi} 點間推播"
+    # 台股連假期間靜默:收假後第一天的圖會涵蓋整段變化
+    if tw_calendar.morning_mode(conn, today) == "skip":
+        return "台股連假期間"
+    if "night" in notifier.load_push_log().get(today.isoformat(), {}):
+        return "今天已發過"
+    if catchup or (started.hour, started.minute) >= NIGHT_LAST:
+        return None
+    from core import dashboard
+    missing = dashboard.night_missing(conn)
+    return f"{'、'.join(missing)}還沒有,等下一個時段" if missing else None
 
 
 def _write_fetch_status(failures):
@@ -185,8 +182,7 @@ def main():
 
     conn = store.connect()
     cfg = notifier.load_config()
-    failures, unsent = [], []
-    send_night = only is None and not args.dry_run
+    failures = []
 
     # 統一建表:report/notify 單獨執行(或跨來源查詢)也不會缺表
     for s in SOURCES.values():
@@ -205,18 +201,12 @@ def main():
     if args.command in ("fetch", "daily"):
         if only is None:
             taifex_web.run(conn)      # 期交所網頁(只存本機);沒讀到的由各來源的備援補
-        # 夜盤排最前面:抓完行情就傳圖給主人,不等其他來源
-        for s in sorted(SOURCES.values(), key=lambda s: s is not fut_night):
+        for s in SOURCES.values():
             if active(s):
                 failures += [x if x == s.NAME else f"{s.NAME}:{x}"
                              for x in (s.fetch(conn) or [])]
-            if s is fut_night and args.command == "daily" and send_night:
-                unsent = _send_night(conn, started)
         if args.command == "daily":
             _write_fetch_status(list(failures))
-    elif args.command == "notify" and send_night:
-        unsent = _send_night(conn, started)
-    failures += unsent
     _fetched = True
     if args.command == "backfill":
         for s in SOURCES.values():
@@ -251,25 +241,24 @@ def main():
                 # 不該再被「現在幾點」擋下。重複送由 notify 去重負責
                 if key == "chips_pre":
                     hold = _chips_pre_hold(conn)
+                elif key == "night":
+                    hold = ("只處理指定來源" if only else
+                            _night_hold(conn, started, args.catchup))
                 elif key in SEND_WINDOW and not args.catchup:
                     lo, hi = SEND_WINDOW[key]
                     if not (lo <= datetime.now().hour < hi):
                         hold = f"只在 {lo}~{hi} 點間推播"
-                if hold is None and key == "morning":
-                    # 台股連假期間靜默:收假後第一天的早報會涵蓋整段變化
-                    if tw_calendar.morning_mode(conn, date.today()) == "skip":
-                        hold = "台股連假期間"
-                if hold is None and key != "morning":
+                if hold is None and key != "night":
                     if missed := notifier.missed_before(key, sig):
                         hold = f"{missed} 當天沒發出,不補發舊圖"
-            if key == "chips_pre" and not args.dry_run:
+            if key in ("chips_pre", "night") and not args.dry_run:
                 if hold:
                     print(f"[notify] {key}: {hold},本輪保留")
                     continue
                 from core import dashboard
                 try:
                     notifier.notify_private(
-                        key, lambda: dashboard.deliver_private(conn, "chips_pre"))
+                        key, lambda: dashboard.deliver_private(conn, key))
                 except Exception as e:
                     failures.append(f"notify:{key}")
                     print(f"[notify] {key}: 失敗 — {e}")

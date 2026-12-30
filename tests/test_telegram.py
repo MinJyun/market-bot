@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""只傳主人 Telegram 的兩張圖:下午期貨籌碼(chips_pre)、早上夜盤三大法人(night)。
+"""只傳主人 Telegram 的兩張圖:下午期貨籌碼(chips_pre)、早上國際總經+夜盤(night)。
 全部用替身:不連網、不傳 Telegram 或 LINE、不開 Chrome、不碰 git。
 執行:/usr/bin/python3 -W ignore -m unittest tests.test_telegram"""
 import datetime as dt
@@ -17,7 +17,7 @@ from unittest import mock
 
 import main
 from core import dashboard, notify, store, taifex_web as web, telegram
-from sources import fut_night
+from sources import fut_night, macro
 from tests import test_push_retry as push, test_taifex_web as webtest
 from tests.test_finmind import fm_data, ok
 from tests.test_taifex_openapi import payload
@@ -130,16 +130,19 @@ class Patrol(push.Base):
         super().setUp()
         env_file(self)
         self.tg = Telegram(self.line.post)
-        self.conn.executescript(web.SCHEMA + fut_night.SCHEMA)
+        self.conn.executescript(web.SCHEMA + fut_night.SCHEMA + macro.SCHEMA)
         self.conn.commit()
+        push.CLOCK["now"] = dt.datetime.fromisoformat(D1 + " 00:00")
         self.order = []
         night, other = main.SOURCES["a"], main.SOURCES["b"]
         night.fetch = lambda c: self.order.append(("夜盤", len(self.tg.sent))) or []
-        other.fetch = lambda c: self.order.append(("其他", len(self.tg.sent))) or []
-        self.missing = []
+        other.fetch, other.NAME = self.fetch_intl, "fedwatch"
+        night.build_message = lambda c: ("早報文字", {"date": self.day})
+        self.missing, self.intl_fail, self.price = [], [], 7000
         for target, name, val in [
                 (main, "fut_night", night), (main, "SOURCES", {"b": other, "a": night}),
-                (main, "GROUPS", [("chips_pre", "先行版", [other])]),
+                (main, "GROUPS", [("night", "國際總經與夜盤", [night]),
+                                  ("chips_pre", "先行版", [other])]),
                 (telegram.requests, "post", self.tg.post),
                 (dashboard, "date", push.FakeDate), (web, "date", push.FakeDate),
                 (dashboard, "PRIVATE", self.dir / "private"),
@@ -147,11 +150,37 @@ class Patrol(push.Base):
                 (dashboard, "_PRIVATE", {**dashboard._PRIVATE, "chips_pre": (
                     lambda c: (fake_screenshot("x", "chips_pre.png", dashboard.PRIVATE), D1), "先行版")}),
                 (dashboard, "_screenshot", fake_screenshot),
+                (dashboard, "_fedwatch_block", lambda c: "FedWatch表"),
+                (store, "PARTIAL", []),
+                (store, "now", lambda: push.CLOCK["now"].isoformat(timespec="seconds")),
                 (dashboard.subprocess, "run", mock.Mock(side_effect=AssertionError("不可動 git"))),
                 (dashboard, "deliver", mock.Mock(side_effect=AssertionError("不可走 LINE")))]:
             p = mock.patch.object(target, name, val)
             p.start()
             self.addCleanup(p.stop)
+
+    def fetch_intl(self, conn):
+        """假的國際總經:每輪抓到的數字都不同;intl_fail 為沒抓到的項目。"""
+        self.order.append(("國際", len(self.tg.sent)))
+        store.PARTIAL[:] = [x for x in self.intl_fail if "/" in x]
+        self.price += 1
+        today = push.FakeDate.today()
+        with conn:
+            conn.executemany("INSERT OR REPLACE INTO macro VALUES (?,?,?)", [
+                ((today - dt.timedelta(days=1)).isoformat(), s, self.price) for s in ("USDTWD", "SPX")]
+                + [(today.isoformat(), "BTC", 50000 + self.price)])
+        return [x for x in self.intl_fail if "/" not in x]
+
+    def quote(self, day, close=28888):
+        with self.conn:
+            self.conn.execute("INSERT OR REPLACE INTO fut_night VALUES "
+                              "(?,'202701',1,33333,22222,?,-555,-1.11,66666)", (day, close))
+
+    def full(self, day):
+        """歸屬 day 的那節夜盤全部到齊。"""
+        self.save(day)
+        self.save_opt(day)
+        self.quote(day)
 
     def save(self, day, names=("台指", "小台", "微台"), base=100):
         web.save(self.conn, day, {"fut_night_inst": {
@@ -217,7 +246,7 @@ class ChipsPreTest(Patrol):
         self.assertEqual(self.tg.kinds(), ["sendPhoto"])
 
     def test_dry_run_sends_nothing(self):
-        self.save(D1)
+        self.full(D1)
         for t in ("08:47", "15:19"):
             push.CLOCK["now"] = dt.datetime.fromisoformat(f"{D1} {t}")
             for cmd in ("daily", "notify"):
@@ -225,119 +254,153 @@ class ChipsPreTest(Patrol):
         self.assertEqual((self.tg.tries, self.line.delivered, self.sent_log()), (0, [], []))
 
     def test_never_sent_is_reported(self):
-        self.close_day("2026-12-22")
-        self.log(_2026_12_22=[k for k in push.ALL if k not in ("chips_pre", "night")])
-        push.CLOCK["now"] = dt.datetime(2026, 12, 23, 20, 0)
-        push.slot.STATE.write_text(json.dumps({"audited": "2026-12-21"}))
+        self.close_day("2026-12-30")
+        self.log(_2026_12_30=[k for k in push.ALL if k not in ("chips_pre", "night")])
+        push.CLOCK["now"] = dt.datetime(2026, 12, 31, 20, 0)
+        push.slot.STATE.write_text(json.dumps({"audited": "2026-12-29"}))
         out = self.call(push.slot.main, "audit")[1]
-        self.assertIn("失敗：2026-12-22 18:00 沒有推播（chips_pre）", out)
-        self.assertIn("失敗：2026-12-22 08:40 沒有推播（night）", out)
+        self.assertIn("失敗：2026-12-30 18:00 沒有推播（chips_pre）", out)
+        self.assertIn("失敗：2026-12-30 08:40 沒有推播（night）", out)
 
 
 class NightTest(Patrol):
+    """早上那張:國際總經 → FedWatch → 夜盤行情 → 夜盤三大法人。"""
+
+    def setUp(self):
+        super().setUp()
+        self.missing = ["期貨法人"]                          # 先行版不在這裡測
+
     def html(self):
         return (self.dir / "private/night.png").read_text(encoding="utf-8")
 
-    def test_first_slot_before_other_sources(self):
-        self.save(D1)
-        self.assertEqual(self.patrol(D1 + " 08:17")[0], ("daily", 0))
-        self.assertEqual(self.order, [("夜盤", 0), ("其他", 1)])
-        self.patrol(D1 + " 08:47")
-        self.assertEqual(self.tg.kinds(), ["sendPhoto"])
-        self.assertEqual(self.tg.sent[0][1]["caption"], "期貨夜盤三大法人 12/28")
-        self.assertEqual((self.sent_log(), self.line.delivered), (["night"], []))
-        rows = re.sub(r"<[^>]+>|\s+", " ", self.html())
-        self.assertRegex(rows, r"台指 +\+100 +\+0 +-100 +小台 +\+101 +\+0 +-101 +微台 +\+102")
-        self.assertIn("資料日 12/28", rows)
-        self.assertNotIn("收盤", rows)                      # 沒有同一節的行情就不放
-
     def rows(self):
-        return re.sub(r"<[^>]+>|\s+", " ", self.html())
+        return re.sub(r"(<[^>]+>|\s)+", " ", self.html())
 
-    def test_options(self):
-        self.save(D1)
-        self.save_opt(D1)
-        self.patrol(D1 + " 08:17")
-        self.assertRegex(self.rows(), r"臺指選擇權 Call +-1,111 +\+0 +-2,222 +臺指選擇權 Put +\+33 +\+0 +-4,444")
-        self.assertNotIn("留白", self.html())
-
-    def test_options_missing_does_not_hold_futures(self):
-        """選擇權沒讀到、或只有前一天的:期貨照常在第一輪傳,選擇權留白寫原因。"""
-        self.save(D1)
-        self.save_opt(D0)
-        self.blocked("callsAndPutsDateAh", None, 1)
-        self.assertEqual(self.patrol(D1 + " 08:17")[0], ("daily", 0))
-        self.assertEqual(self.tg.kinds(), ["sendPhoto"])
-        self.assertRegex(self.rows(), r"台指 +\+100 .*臺指選擇權 Call +— +— +— +臺指選擇權 Put +— +— +—")
-        self.assertIn("選擇權留白:期交所網頁沒有讀到當天資料", self.html())
-        self.assertNotIn("1,111", self.html())
-
-    def test_quote_of_same_night_only(self):
-        self.save(D1)
-        add = "INSERT INTO fut_night VALUES (?,'202701',1,33333,22222,?,-555,-1.11,66666)"
-        with self.conn:
-            self.conn.execute(add, (D0, 11111))
-        self.patrol(D1 + " 08:17")
-        self.assertNotIn("11,111", self.html())
-        with self.conn:
-            self.conn.execute(add, (D1, 28888))
-        dashboard.render_night(self.conn)
-        for s in ("28,888", "▼ 555", "33,333", "22,222"):
-            self.assertIn(s, self.html())
-
-    def test_second_slot(self):
-        self.save(D0)                                       # 前一晚的不可拿來用
-        got, out = self.patrol(D1 + " 08:17")
-        self.assertEqual((got, self.tg.tries), (("daily", 0), 0))
-        self.assertNotIn("失敗", out)
-        self.save(D1)
-        self.patrol(D1 + " 08:47")
-        self.assertEqual(self.tg.kinds(), ["sendPhoto"])
-
-    def test_no_data_says_why_once(self):
-        self.save(D0)
-        self.blocked("*", "出現真人驗證(特徵 Just a moment,回應 403)")
-        self.patrol(D1 + " 08:17")
-        self.assertEqual(self.tg.tries, 0)
-        self.patrol(D1 + " 08:47")
-        self.assertEqual([(m, d["text"]) for m, d, _ in self.tg.sent], [
-            ("sendMessage", "期貨夜盤三大法人 12/28:今天沒有資料(期交所網頁出現真人驗證)。")])
-        self.assertEqual(self.sent_log(), ["night_none"])   # night 沒記 → 漏發檢查仍看得到
-        push.CLOCK["now"] = dt.datetime.fromisoformat(D1 + " 09:07")
-        self.call(main.main, "notify")
+    def test_all_ready_sends_once_with_fresh_data(self):
+        self.full("2026-12-29")
+        self.assertEqual(self.patrol("2026-12-29 08:17")[0], ("daily", 0))
+        self.assertEqual([(m, d["caption"]) for m, d, _ in self.tg.sent],
+                         [("sendPhoto", "國際與夜盤 12/29")])
+        self.assertEqual({n for _, n in self.order}, {0})   # 全部抓完才傳
+        flat = self.rows()
+        at = [flat.index(s) for s in (
+            "國際總經", "S&P500 7,001", "FedWatch表", "收盤（1月）", "28,888", "▼ 555", "夜盤三大法人",
+            "台指 +100 +0 -100", "小台 +101", "微台 +102", "Call -1,111 +0 -2,222", "Put +33 +0 -4,444")]
+        self.assertEqual(at, sorted(at))
+        self.assertEqual(flat.count("28,888"), 1)
+        for s in ("無資料", "沒有資料", "沒抓到"):
+            self.assertNotIn(s, flat)
+        for t in ("08:47", "09:07"):
+            push.CLOCK["now"] = dt.datetime.fromisoformat("2026-12-29 " + t)
+            self.assertIn("今天已發過", self.call(main.main, "daily")[1])
         self.assertEqual(self.tg.tries, 1)
+        self.assertEqual((self.sent_log("2026-12-29"), self.line.delivered), (["night"], []))
 
-    def test_retry_between_slots_is_quiet(self):
-        """08:10 那輪因別的原因重試,還沒到最後一次補讀,不可先報沒有。"""
-        push.CLOCK["now"] = dt.datetime.fromisoformat(D1 + " 08:27")
-        self.call(main.main, "notify")
+    def test_waits_for_second_slot(self):
+        """任何一樣沒齊,08:10 都先等;前一天的不可拿來用。"""
+        day = "2026-12-29"
+        cases = {"夜盤期貨法人": (self.save_opt, self.quote), "夜盤選擇權法人": (self.save, self.quote),
+                 "夜盤行情": (self.save, self.save_opt)}
+        self.full(D1)
+        for name, have in cases.items():
+            with self.conn:
+                for t in ("taifex_web", "fut_night"):
+                    self.conn.execute(f"DELETE FROM {t} WHERE data_date=?", (day,))
+            for f in have:
+                f(day)
+            push.slot.STATE.unlink(missing_ok=True)
+            got, out = self.patrol(day + " 08:17")
+            self.assertEqual((got, self.tg.tries), (("daily", 0), 0))
+            self.assertIn(f"night: {name}還沒有,等下一個時段", out)
+            push.CLOCK["now"] = dt.datetime.fromisoformat(day + " 08:27")
+            self.call(main.main, "notify")                  # 別的原因重試,也不可提早傳
+            self.assertEqual(self.tg.tries, 0)
+        self.full(day)
+        self.patrol(day + " 08:47")
+        self.assertEqual((self.tg.kinds(), self.sent_log(day)), (["sendPhoto"], ["night"]))
+        self.assertIn("7,004", self.html())                 # 用的是 08:40 這輪新抓的國際資料
+
+    def test_second_slot_sends_without_night(self):
+        day = "2026-12-29"
+        self.full(D1)
+        with self.conn:
+            self.conn.execute("INSERT INTO taifex_web_open VALUES (?,'*',0,?,?)", (
+                day, day + "T08:17:00", "出現真人驗證(特徵 Just a moment,回應 403)"))
+        self.patrol(day + " 08:17")
         self.assertEqual(self.tg.tries, 0)
+        self.assertEqual(self.patrol(day + " 08:47")[0], ("daily", 0))
+        self.assertEqual(self.tg.kinds(), ["sendPhoto"])    # 只有圖,沒有另一則短訊
+        flat = self.rows()
+        for s in ("S&P500 7,002", "FedWatch表", "行情 無資料", "台指 — — —", "Put — — —",
+                  "期貨沒有資料:期交所網頁出現真人驗證", "選擇權沒有資料:期交所網頁出現真人驗證"):
+            self.assertIn(s, flat)
+        for s in ("+100", "1,111", "28,888"):               # 前一天的
+            self.assertNotIn(s, flat)
+        self.assertEqual((self.sent_log(day), self.line.delivered), (["night"], []))
+
+    def test_international_failure(self):
+        """國際資料這輪沒抓到:08:10 等,08:40 照傳並註明不是今天的;圖上沒有的項目不理會。"""
+        day = "2026-12-29"
+        self.full(day)
+        self.intl_fail = ["macro/費半", "macro/比特幣", "fedwatch"]
+        self.assertIn("費半、FedWatch還沒有,等下一個時段", self.patrol(day + " 08:17")[1])
+        self.patrol(day + " 08:47")
+        self.assertEqual(self.tg.kinds(), ["sendPhoto"])
+        self.assertIn("今天沒抓到新資料,圖上是之前的數字:費半、FedWatch", self.html())
+        push.CLOCK["now"] = dt.datetime.fromisoformat(day + " 08:47")
+        for bad, want in ((["macro/比特幣"], []), (["macro"], ["國際總經"]), (["macro/匯率"], ["匯率"])):
+            (self.dir / "fetch_status.json").write_text(json.dumps(
+                {"time": day + "T08:13:00", "failed": bad, "partial": []}))
+            self.assertEqual(dashboard.night_missing(self.conn), want)
+        (self.dir / "fetch_status.json").write_text(json.dumps(
+            {"time": D1 + "T08:13:00", "failed": [], "partial": []}))
+        self.assertEqual(dashboard.night_missing(self.conn), ["國際總經", "FedWatch"])   # 昨天抓的不算
 
     def test_failure_retried(self):
-        self.save(D1)
+        day = "2026-12-29"
+        self.full(day)
         R = telegram.requests
         self.tg.replies = [R.ReadTimeout(f"/bot{TOKEN}/")]
-        got, out = self.patrol(D1 + " 08:17")
-        self.assertEqual((got, self.sent_log()), (("daily", 3), []))
+        got, out = self.patrol(day + " 08:17")
+        self.assertEqual((got, self.sent_log(day)), (("daily", 3), []))
         self.assertIn("night: 失敗 — Telegram 傳送失敗(ReadTimeout)", out)
         self.assertNotIn("SECRET", out)
-        self.assertEqual(self.patrol(D1 + " 08:27")[0], ("notify", 0))
-        self.assertEqual((self.tg.kinds(), self.sent_log()), (["sendPhoto"], ["night"]))
+        self.assertEqual(self.patrol(day + " 08:27")[0], ("notify", 0))
+        self.assertEqual((self.tg.kinds(), self.sent_log(day)), (["sendPhoto"], ["night"]))
         self.assertEqual(len(self.order), 2)                # 重試不重抓
+        self.assertEqual(self.line.delivered, [])           # 失敗也不退回 LINE 文字
 
-    def test_notice_failure_retried(self):
-        self.tg.replies = [Resp(500, "x")]
-        self.assertEqual(self.patrol(D1 + " 08:47")[0], ("daily", 3))
-        self.assertEqual(self.patrol(D1 + " 08:57")[0], ("notify", 0))
-        self.assertEqual((self.tg.kinds(), self.sent_log()), (["sendMessage"], ["night_none"]))
-
-    def test_closed_days_and_other_hours(self):
-        for day in (D1, "2026-12-25", "2026-12-29"):
-            self.save(day)
-        self.missing = ["期貨法人"]
-        for when in ("2026-12-25 08:47", "2026-12-26 08:47", D1 + " 15:19", D1 + " 21:39"):
-            self.patrol(when)                               # 國定假日、週六、下午、晚上
+    def test_closed_days(self):
+        """國定假日、連假不傳;一般週六照傳(夜盤歸屬下週一);收假後第一天是休市特別版。"""
+        for day in ("2026-12-28", "2026-12-21"):
+            self.full(day)
+        for when in ("2026-12-25 08:47", "2026-12-26 08:47"):
+            self.assertIn("台股連假期間", self.patrol(when)[1])
         self.assertEqual(self.tg.tries, 0)
+        self.patrol("2026-12-19 08:17")                     # 一般週六
+        self.assertEqual(self.tg.sent[0][1]["caption"], "國際與夜盤 12/19")
+        self.assertIn("國際總經", self.html())
+        self.assertIn("歸屬 12/21 交易日", self.html())
+        self.assertIn("28,888", self.html())
+        with self.conn:
+            self.conn.execute("INSERT INTO macro VALUES ('2026-12-24','BTC',40000)")
+        self.patrol(D1 + " 08:17")                          # 收假後第一天
+        self.assertEqual(self.tg.sent[1][1]["caption"], "國際與夜盤 12/28")
+        for s in ("休市期間變化", "對比 12/24 收盤", "歸屬 12/28 交易日", "28,888"):
+            self.assertIn(s, self.html())
+
+    def test_other_hours(self):
+        self.full(D1)
+        for t in ("15:19", "18:09", "21:39"):
+            self.assertIn("night: 只在 6~12 點間推播", self.patrol(f"{D1} {t}")[1])
+        self.assertEqual(self.tg.tries, 0)
+
+    def test_daily_md_keeps_text_only(self):
+        self.full(D1)
+        self.patrol(D1 + " 08:17")
+        md = (store.REPORTS / D1 / "daily.md").read_text(encoding="utf-8")
+        self.assertIn("## 國際總經與夜盤\n\n```\n早報文字\n```", md)
+        self.assertEqual([p.name for p in store.REPORTS.rglob("*") if p.is_file()], ["daily.md"])
 
     def test_reasons(self):
         push.CLOCK["now"] = dt.datetime.fromisoformat(D1 + " 08:47")
@@ -454,7 +517,6 @@ class ImageTest(webtest.Base):
         """本機有沒有夜盤數字,走 LINE、進 GitHub 的圖文都一模一樣。"""
         def public():
             return [dashboard._sec_futures(self.conn), dashboard._sec_options(self.conn),
-                    dashboard._sec_fut_night(self.conn), dashboard.render_morning(self.conn),
                     *(m.build_message(self.conn) for m in webtest.SOURCES)]
         before = public()
         self.night()
@@ -471,6 +533,11 @@ class ImageTest(webtest.Base):
 
 
 class LocalOnlyTest(unittest.TestCase):
+    def test_line_never_gets_morning(self):
+        for group in (main.IMAGE_GROUPS, dashboard._RENDER):
+            self.assertEqual(set(group), {"etf", "chips", "stocks"})
+        self.assertEqual({g[0] for g in main.GROUPS} - main.IMAGE_GROUPS, set(dashboard._PRIVATE))
+
     def test_public_list(self):
         self.assertFalse(set(dashboard._RENDER) & set(dashboard._PRIVATE))
         self.assertFalse(main.IMAGE_GROUPS & set(dashboard._PRIVATE))

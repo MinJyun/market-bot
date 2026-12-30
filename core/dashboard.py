@@ -7,6 +7,7 @@ raw.githubusercontent URL) → notify.push_image。任何一步失敗只是當�
 
 顏色循台股慣例:紅=漲/買超、綠=跌/賣超。
 """
+import json
 import subprocess
 from datetime import date
 from pathlib import Path
@@ -687,10 +688,9 @@ def _sec_macro_special(conn, base):
 
 
 def _sec_macro(conn):
-    from datetime import date as _date
     from core import tw_calendar as cal
-    if cal.morning_mode(conn, _date.today()) == "special":
-        return _sec_macro_special(conn, cal.prev_trading_day(conn, _date.today()))
+    if cal.morning_mode(conn, date.today()) == "special":
+        return _sec_macro_special(conn, cal.prev_trading_day(conn, date.today()))
 
     def latest2(sym):
         return conn.execute(
@@ -732,161 +732,106 @@ def _sec_macro(conn):
     return html, dd
 
 
-def _sec_fut_night(conn):
-    from sources.fut_night import (CONTRACTS, NO_INST, NO_QUOTE, expected_date,
-                                   roll_detail)
-    row = conn.execute(
-        "SELECT data_date, close, chg, chg_pct, high, low, volume, month "
-        "FROM fut_night ORDER BY data_date DESC LIMIT 1").fetchone()
-    exp = expected_date(conn, date.today())
-    if not row or row[0] < exp:      # 剛收盤的那節還沒公布,不拿前一晚的充數
-        return f"""
-    <div class="card">
-      <div class="hd">🌙 台指期夜盤<small>{exp[5:].replace('-', '/')}(凌晨5點收盤)</small></div>
-      <div class="bd">
-        <div class="lbl">行情　{NO_QUOTE}</div>
-        <div class="lbl">三大法人　{NO_INST}</div>
-      </div>
-    </div>""", None
-    dd, close, chg, pct, high, low, vol, mon = row
-    rd = roll_detail(conn, dd, mon)
-    roll = ""
-    if rd:
-        sp = (f'，轉倉單 {rd["spread_vol"]:,.0f} 口' if rd["spread_vol"] else "")
-        roll = (f'<div class="lbl">{int(rd["month"][4:])}月 {rd["close"]:,.0f}'
-                f'（{_sgn(rd["chg"])}）量 {rd["volume"]:,.0f}'
-                f'<span style="white-space:nowrap">｜價差 {rd["spread"]:+,.0f}{sp}</span></div>')
-    cls = "up" if chg > 0 else ("dn" if chg < 0 else "flat")
-    arrow = "▲" if chg > 0 else ("▼" if chg < 0 else "—")
-    inst = {r[0]: r[1:] for r in conn.execute(
-        "SELECT contract, foreign_net, trust_net, dealer_net "
-        "FROM fut_night_inst WHERE data_date=?", (dd,))}
-    opt = {r[0]: r[1:] for r in conn.execute(
-        "SELECT cp, foreign_net, trust_net, dealer_net "
-        "FROM fut_night_opt WHERE data_date=?", (dd,))}
-
-    tables = []
-    if inst:
-        rows_html, merged = [], [0.0, 0.0, 0.0]
-        for _, (disp, weight) in CONTRACTS.items():
-            if disp not in inst:
-                continue
-            fo, tr, de = inst[disp]
-            rows_html.append(
-                f"<tr><td>{disp}</td><td class='num'>{_sgn(fo)}</td>"
-                f"<td class='num'>{_sgn(tr)}</td><td class='num'>{_sgn(de)}</td></tr>")
-            for i, v in enumerate((fo, tr, de)):
-                merged[i] += v * weight
-        if len(inst) > 1:
-            rows_html.append(
-                f"<tr><td><b>合併</b></td><td class='num'>{_sgn(merged[0])}</td>"
-                f"<td class='num'>{_sgn(merged[1])}</td>"
-                f"<td class='num'>{_sgn(merged[2])}</td></tr>")
-        tables.append(
-            '<div class="lbl">期貨夜盤淨額(口)</div>'
-            '<table><tr><th>契約</th><th class="num">外資</th>'
-            '<th class="num">投信</th><th class="num">自營</th></tr>'
-            + "".join(rows_html) + "</table>")
-    if opt:
-        rows_html = []
-        for side, label in (("買權", "Call"), ("賣權", "Put")):
-            if side in opt:
-                fo, tr, de = opt[side]
-                rows_html.append(
-                    f"<tr><td>{label}</td><td class='num'>{_sgn(fo)}</td>"
-                    f"<td class='num'>{_sgn(tr)}</td><td class='num'>{_sgn(de)}</td></tr>")
-        tables.append(
-            '<div class="lbl">臺指選擇權夜盤淨額(口)</div>'
-            '<table><tr><th>買賣權</th><th class="num">外資</th>'
-            '<th class="num">投信</th><th class="num">自營</th></tr>'
-            + "".join(rows_html) + "</table>")
-    if not tables:
-        tables.append(f'<div class="lbl">三大法人　{NO_INST}</div>')
-
-    html = f"""
-    <div class="card">
-      <div class="hd">🌙 台指期夜盤<small>{dd[5:].replace('-', '/')}(凌晨5點收盤,合併=台指+0.25小台+0.05微台)</small></div>
-      <div class="bd">
-        <div class="lbl">收盤（{int(mon[4:])}月）</div>
-        <div class="big {cls}">{close:,.0f}</div>
-        <div class="{cls}" style="font-size:16px;font-weight:700">{arrow} {abs(chg):,.0f}（{pct:+.2f}%）</div>
-        <div class="lbl">高 {high:,.0f}　低 {low:,.0f}　成交 {vol:,.0f} 口</div>
-        {roll}
-        {''.join(tables)}
-      </div>
-    </div>"""
-    return html, dd
-
-
-def render_morning(conn):
-    """早上圖:國際總經 + 台指期夜盤。回傳 (png path, 資料日) 或 None。
-
-    跨越休市的早報(週一、連假收假後)走特別版:那段期間台股沒開、沒有新夜盤,
-    夜盤卡略過,總經卡改報休市期間的國際變化。
-    """
-    from datetime import date as _date
+def _intl_failed(conn):
+    """今天這輪沒抓到新資料的國際項目(只列圖上有的);讀 main.py 寫的 fetch_status.json。"""
     from core import tw_calendar as cal
-    special = cal.morning_mode(conn, _date.today()) == "special"
-    macro_html, mdd = _sec_macro(conn)
-    fut_html, fdd = ("", None) if special else _sec_fut_night(conn)
-    if not macro_html and not fut_html:
-        return None
-    note = ("休市期間的國際市場變化;台股休市無夜盤。加密貨幣 24 小時交易,"
-            "期貨為週日晚間開盤後報價。" if special else
-            "美股數值為台北時間清晨的美國收盤;夜盤歸屬次一交易日。")
-    body = f"""<!DOCTYPE html><html><head><meta charset="utf-8">
-    <style>{CSS}</style></head><body>
-    <div class="row">{macro_html}</div>
-    <div class="row">{fut_html}</div>
-    <div class="note">{note}</div>
-    </body></html>"""
-    return _screenshot(body, "morning.png"), (mdd or fdd)
+    from sources import macro
+    try:
+        got = json.loads((store.BASE / "fetch_status.json").read_text(encoding="utf-8"))
+        bad = got["failed"] + got["partial"] if got["time"][:10] == date.today().isoformat() else None
+    except (OSError, ValueError, KeyError):
+        bad = None
+    if bad is None:                      # 今天還沒抓過
+        bad = ["macro", "fedwatch"]
+    special = cal.morning_mode(conn, date.today()) == "special"
+    show = (macro.SPECIAL_CRYPTO + macro.SPECIAL_FUT + macro.SPECIAL_CMDTY + macro.SPECIAL_STALE
+            if special else macro.NORMAL)
+    names = ([] if special else ["匯率"]) + [n for s, _, n, *_ in macro.YAHOO_SERIES if s in show]
+    return (["國際總經"] if "macro" in bad else [n for n in names if f"macro/{n}" in bad]) + (
+        ["FedWatch"] if "fedwatch" in bad else [])
 
 
-def render_night(conn):
-    """早上傳主人的夜盤三大法人圖。回傳 (png path, 資料日);今天這節沒有就回 None。"""
-    dd = date.today().isoformat()
-    inst = night_inst(conn, dd)
-    if not inst:
-        return None
-    day = dd[5:].replace("-", "/")
-    quote = ""
-    row = conn.execute("SELECT close, chg, chg_pct, high, low, volume, month "
-                       "FROM fut_night WHERE data_date=?", (dd,)).fetchone()
+def _night_quote(conn, dd):
+    return conn.execute("SELECT close, chg, chg_pct, high, low, volume, month "
+                        "FROM fut_night WHERE data_date=?", (dd,)).fetchone()
+
+
+def night_missing(conn):
+    """早上傳主人的圖還缺什麼;空清單 = 國際資料是這輪剛抓的,夜盤行情與三大法人也到齊。"""
+    from sources.fut_night import expected_date
+    dd = expected_date(conn, date.today())
+    return _intl_failed(conn) + [name for name, got in (
+        ("夜盤行情", _night_quote(conn, dd)), ("夜盤期貨法人", night_inst(conn, dd)),
+        ("夜盤選擇權法人", _night_opt(conn, dd)[0])) if not got]
+
+
+def _sec_night(conn, dd):
+    """dd 這節夜盤的行情與三大法人(只放傳主人的圖);沒有就寫明原因,不拿別天代替。"""
+    from sources.fut_night import NO_QUOTE, roll_detail
+    row = _night_quote(conn, dd)
     if row:
         close, chg, pct, high, low, vol, mon = row
         cls = "up" if chg > 0 else ("dn" if chg < 0 else "flat")
         arrow = "▲" if chg > 0 else ("▼" if chg < 0 else "—")
         quote = f"""
-    <div class="card" style="flex:0 0 340px">
-      <div class="hd">🌙 台指期夜盤<small>{day}</small></div>
-      <div class="bd">
         <div class="lbl">收盤（{int(mon[4:])}月）</div>
-        <div class="big {cls}">{close:,.0f}</div>
-        <div class="{cls}" style="font-size:16px;font-weight:700">{arrow} {abs(chg):,.0f}（{pct:+.2f}%）</div>
-        <div class="lbl">高 {high:,.0f}　低 {low:,.0f}<br>成交 {vol:,.0f} 口</div>
-      </div>
-    </div>"""
+        <div><span class="big {cls}">{close:,.0f}</span>
+        <span class="mid {cls}" style="margin-left:10px">{arrow} {abs(chg):,.0f}（{pct:+.2f}%）</span></div>
+        <div class="lbl" style="margin-top:2px">高 {high:,.0f}　低 {low:,.0f}　成交 {vol:,.0f} 口</div>"""
+        if rd := roll_detail(conn, dd, mon):
+            sp = f'，轉倉單 {rd["spread_vol"]:,.0f} 口' if rd["spread_vol"] else ""
+            quote += (f'<div class="lbl">{int(rd["month"][4:])}月 {rd["close"]:,.0f}'
+                      f'（{_sgn(rd["chg"])}）量 {rd["volume"]:,.0f}'
+                      f'<span style="white-space:nowrap">｜價差 {rd["spread"]:+,.0f}{sp}</span></div>')
+    else:
+        quote = f'<div class="lbl">行情　{NO_QUOTE}</div>'
+    inst = night_inst(conn, dd)
     opt, why = _night_opt(conn, dd)
+    notes = [] if inst else [f'期貨沒有資料:{taifex_web.why_missing(conn, "futContractsDateAh")}']
+    notes += [f"選擇權沒有資料:{why}"] if why else []
     rows = "".join(
         f"<tr><td>{name}</td>" + "".join(
             '<td class="num flat">—</td>' if v is None else f'<td class="num">{_sgn(v)}</td>'
             for v in vals) + "</tr>"
-        for name, vals in [(n, inst[n]) for n in ("台指", "小台", "微台") if n in inst] + [
+        for name, vals in [(n, inst.get(n, (None,) * 3)) for n in ("台指", "小台", "微台")] + [
             ("臺指選擇權 Call", opt.get("買權", (None,) * 3)),
             ("臺指選擇權 Put", opt.get("賣權", (None,) * 3))])
-    why = why and f'<div class="subnote muted">選擇權留白:{why}</div>'
-    body = f"""<!DOCTYPE html><html><head><meta charset="utf-8">
-    <style>{CSS}</style></head><body>
-    <div class="row">{quote}
+    return f"""
     <div class="card">
-      <div class="hd">📊 夜盤三大法人<small>資料日 {day}(交易淨額/口,+買超 −賣超)</small></div>
-      <div class="bd"><table style="font-size:19px"><tr><th>契約</th><th class="num">外資</th>
-        <th class="num">投信</th><th class="num">自營</th></tr>{rows}</table>{why}</div>
-    </div></div>
-    <div class="note">夜盤為前一交易日 15:00 到次日凌晨 05:00,歸屬 {day} 交易日。</div>
+      <div class="hd">🌙 台指期夜盤<small>{dd[5:].replace('-', '/')}(凌晨5點收盤)</small></div>
+      <div class="bd">{quote}
+        <div class="lbl">夜盤三大法人 · 交易淨額(口,+買超 −賣超)</div>
+        <table style="font-size:18px"><tr><th>契約</th><th class="num">外資</th>
+        <th class="num">投信</th><th class="num">自營</th></tr>{rows}</table>
+        {"".join(f'<div class="lbl">{n}</div>' for n in notes)}
+      </div>
+    </div>"""
+
+
+def render_night(conn):
+    """早上傳主人的圖:國際總經、FedWatch、台指期夜盤行情與三大法人。回傳 (png path, 今天)。
+
+    跨越休市的早上(週一、連假收假後)總經改報休市期間的變化;夜盤一律是歸屬今天
+    (今天休市則為下一個交易日)的那一節。缺的項目寫在圖上,不影響其他內容。
+    """
+    from core import tw_calendar as cal
+    from sources.fut_night import expected_date
+    today = date.today()
+    dd = expected_date(conn, today)
+    failed = _intl_failed(conn)
+    stale = failed and (f'<div class="note"><b>今天沒抓到新資料,圖上是之前的數字:'
+                        f'{"、".join(failed)}</b></div>') or ""
+    note = ("加密貨幣 24 小時交易,美股、日股期貨為週日晚間開盤後報價。"
+            if cal.morning_mode(conn, today) == "special" else "美股為台北時間清晨的美國收盤。")
+    # 手機上看:版面排窄再放大,輸出寬度不變
+    body = f"""<!DOCTYPE html><html><head><meta charset="utf-8">
+    <style>{CSS}
+    body {{ width:{WIDTH / 1.5:.0f}px; zoom:1.5; }}</style></head><body>
+    <div class="row">{_sec_macro(conn)[0]}</div>{stale}
+    <div class="row">{_sec_night(conn, dd)}</div>
+    <div class="note">{note}<br>夜盤為前一交易日 15:00 到次日凌晨 05:00,歸屬 {dd[5:].replace('-', '/')} 交易日。</div>
     </body></html>"""
-    return _screenshot(body, "night.png", PRIVATE), dd
+    return _screenshot(body, "night.png", PRIVATE), today.isoformat()
 
 
 # ================================================================ 產圖與遞送
@@ -1129,10 +1074,9 @@ def render_stocks(conn):
 
 
 # 走 LINE(先推上公開的 GitHub)的圖;只傳主人的不可放進來
-_RENDER = {"chips": render, "morning": render_morning, "etf": render_etf,
-           "stocks": render_stocks}
+_RENDER = {"chips": render, "etf": render_etf, "stocks": render_stocks}
 _PRIVATE = {"chips_pre": (render_chips_pre, "期貨籌碼先行版"),
-            "night": (render_night, "期貨夜盤三大法人")}
+            "night": (render_night, "國際與夜盤")}
 
 
 def _git(base, *args, timeout=60):

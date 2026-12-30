@@ -153,7 +153,7 @@ class Base(unittest.TestCase):
              for k, v in days.items()}))
 
 
-ALL = ["morning", "night", "chips_pre", "etf", "chips", "stocks"]
+ALL = ["night", "chips_pre", "etf", "chips", "stocks"]
 
 
 class Retry(Base):
@@ -222,7 +222,7 @@ class Audit(Base):
 
     def test_whole_evening_missed_written_once(self):
         self.close_day("2026-12-11")
-        self.log(_2026_12_10=ALL, _2026_12_11=["morning", "night", "chips_pre"])
+        self.log(_2026_12_10=ALL, _2026_12_11=["night", "chips_pre"])
         self.assertEqual(self.audit("2026-12-12 20:14", "2026-12-10"), [
             "失敗：2026-12-11 18:00 沒有推播（etf）",
             "失敗：2026-12-11 21:30 沒有推播（chips、stocks）"])
@@ -239,20 +239,28 @@ class Audit(Base):
         # 12-25(五)休市、12-26(六)連假、12-27(日)
         self.assertEqual(self.audit("2026-12-28 08:12", "2026-12-23"), [])
 
-    def test_normal_saturday_expects_only_morning(self):
-        self.close_day("2026-12-18")
-        self.log(_2026_12_18=ALL)
-        self.assertEqual(self.audit("2026-12-21 08:12", "2026-12-17"),
-                         ["失敗：2026-12-19 08:40 沒有推播（morning）"])
+    def test_normal_saturday_expects_only_night(self):
+        self.close_day("2027-01-08")
+        self.log(_2027_01_08=ALL)
+        self.assertEqual(self.audit("2027-01-11 08:12", "2027-01-07"),
+                         ["失敗：2027-01-09 08:40 沒有推播（night）"])
+
+    def test_night_not_counted_before_it_existed(self):
+        """12-28 還沒有早上那張圖,不算漏發;12-29 起才算。LINE 早報停傳也不可誤報。"""
+        old = [k for k in ALL if k != "night"]
+        self.close_day("2026-12-28", "2026-12-29", "2026-12-30")
+        self.log(_2026_12_28=old, _2026_12_29=ALL, _2026_12_30=old)
+        self.assertEqual(self.audit("2026-12-31 08:12", "2026-12-27"),
+                         ["失敗：2026-12-30 08:40 沒有推播（night）"])
 
     def test_typhoon_day_quiet(self):
         self.close_day("2026-12-21", "2026-12-23")    # 12-22 臨時停市
-        self.log(_2026_12_21=ALL, _2026_12_22=["morning"], _2026_12_23=ALL)
+        self.log(_2026_12_21=ALL, _2026_12_22=["night"], _2026_12_23=ALL)
         self.assertEqual(self.audit("2026-12-24 08:12", "2026-12-20"), [])
 
     def test_waits_until_market_data_known(self):
         self.close_day("2026-12-21")
-        self.log(_2026_12_21=ALL, _2026_12_22=["morning", "night"])
+        self.log(_2026_12_21=ALL, _2026_12_22=["night"])
         self.assertEqual(self.audit("2026-12-23 08:12", "2026-12-21"), [])
         self.close_day("2026-12-22")
         self.assertEqual(len(self.audit("2026-12-23 15:12", None)), 3)
