@@ -1,11 +1,9 @@
 {
- "time": "2026-12-31T18:02:58",
+ "time": "2026-12-31T21:33:54",
  "failed": [
   "active_etf:00406A"
  ],
- "partial": [
-  "inst_otc/逐股資券"
- ],
+ "partial": [],
  "unavailable": [
   "fut_night/期貨法人",
   "fut_night/選擇權法人"
