@@ -1,12 +1,11 @@
 {
- "time": "2026-12-31T08:50:24",
+ "time": "2026-12-31T15:19:29",
  "failed": [
-  "active_etf:00990A",
   "active_etf:00406A"
  ],
- "partial": [
+ "partial": [],
+ "unavailable": [
   "fut_night/期貨法人",
   "fut_night/選擇權法人"
- ],
- "unavailable": []
+ ]
 }
