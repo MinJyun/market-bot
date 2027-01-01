@@ -1,8 +1,7 @@
 {
- "time": "2027-01-01T18:38:06",
+ "time": "2027-01-01T21:51:34",
  "failed": [
-  "active_etf:00406A",
-  "margin"
+  "active_etf:00406A"
  ],
  "partial": [
   "futures_traders/大額",
