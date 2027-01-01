@@ -1,9 +1,19 @@
 {
- "time": "2026-12-31T21:33:54",
+ "time": "2027-01-01T08:17:34",
  "failed": [
   "active_etf:00406A"
  ],
- "partial": [],
+ "partial": [
+  "futures_traders/大額",
+  "futures_traders/三大法人",
+  "futures_traders/價格",
+  "options_traders/大額",
+  "options_traders/三大法人",
+  "options_traders/買賣權分計",
+  "pc_ratio/PC比",
+  "macro/匯率",
+  "fut_night/行情"
+ ],
  "unavailable": [
   "fut_night/期貨法人",
   "fut_night/選擇權法人"
